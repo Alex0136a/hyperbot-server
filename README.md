@@ -1524,3 +1524,1164 @@ Toutes les règles ci-dessous s'appliquent de la même façon en paper et en liv
 - `SCALP_SHORT_BTC_SOFT_MAX_PCT` = 0,4 (0 = désactivé) : entre +0,10 % et +0,40 %, un short est admis seulement s'il s'agit d'un rebond sur une résistance testée au moins 2 fois. Le blocage normal reste total au-dessus de +0,40 %.
 - Prudence : taille réduite à `SCALP_SHORT_BTC_SOFT_SIZE_PCT` = 50 % ; flux vendeur d'au moins `SCALP_SHORT_BTC_SOFT_FLOW` = 55 % de ventes agressives ; les autres filtres (tendance, objectif, ascenseur, actif en mauvaise passe) s'appliquent comme d'habitude.
 - Le CSV de l'historique gagne `short_prudent_btc` (variation de BTC au moment de l'entrée) pour comparer ces shorts aux autres.
+
+## v4.498 — Tendance : mode réel prêt (désactivé par défaut)
+- Jusqu'ici Tendance était paper par construction. Nouvel interrupteur `TRENDF_LIVE_ON` (0 par défaut) : à 1, Tendance passe de vrais ordres sur Hyperliquid.
+- Entrée réelle : même chemin que les autres stratégies — levier appliqué (marge isolée pour les actifs `xyz:`), ordre au marché avec stop natif, prix de remplissage réel, vérification que la position existe sur Hyperliquid (sinon annulation et aucun suivi), refus si une position manuelle live existe déjà sur l'actif.
+- Taille réelle : `min(capital réel × TRENDF_RISK_PCT ÷ distance du stop, TRENDF_MAX_NOTIONAL_USD, TRENDF_LIVE_MAX_NOTIONAL_USD)`, au minimum 10,5 $. `TRENDF_LIVE_MAX_NOTIONAL_USD` = 15 $ par défaut.
+- Suivi : le stop suiveur est répercuté sur le stop natif Hyperliquid (pas minimal `MTF_SL_PUSH_MIN_STEP_PCT`) ; les sorties (stop suiveur, retournement H4/Daily, durée maximale, gain protégé) ferment la position réelle, et la fermeture n'est enregistrée que si l'ordre réel a réussi.
+- Les règles d'entrée et de sortie sont identiques en paper et en réel. Les statistiques Tendance regroupent les trades des deux modes.
+- Les positions ouvertes en paper restent paper même si l'interrupteur est activé ensuite.
+
+## v4.499 — Funding : stop au seuil de rentabilité et actifs en mauvaise passe ; correction Tendance réel
+- **Correction (v4.498)** : `_position_mode` forçait « paper » pour toute position Tendance, même ouverte en réel ; la fermeture d'une position Tendance réelle aurait donc été enregistrée sans ordre de fermeture. Tendance est retirée de cette liste : le mode mémorisé à l'ouverture fait foi. Test refait avec cette fonction réelle (entrée réelle, stop natif suivi, ordre de fermeture envoyé).
+- **Funding · stop au seuil de rentabilité** (`FUNDING_BE_ON` = 0 par défaut) : tant que le suiveur n'est pas armé, si le pic a atteint `FUNDING_BE_ARM_PCT` (0,2) et que le gain retombe à `FUNDING_BE_LOCK_PCT` (0,05), sortie « FUNDING STOP RENTABILITE ». Même unité que le pic affiché. Paper et réel.
+- **Funding · actif en mauvaise passe** (`FUNDING_ASSET_BLOCK_ON` = 0 par défaut) : plus d'ouverture sur un actif dont, sur ses `FUNDING_ASSET_BLOCK_WINDOW` (20) derniers trades Funding du même mode, au moins `FUNDING_ASSET_BLOCK_MIN_TRADES` (15) sont fermés, la réussite est sous `FUNDING_ASSET_BLOCK_WINRATE` (45 %) et le net est négatif. Un essai est permis après `FUNDING_ASSET_BLOCK_HOURS` (24) heures sans trade sur l'actif. Motif visible dans le bloqueur de l'actif.
+- Donnée d'appui (200 trades Funding, 18→28/10) : 18 stops sur 35 avaient atteint +0,2 % avant de se retourner (−1,19 au total) ; OP (16 trades, 19 % de réussite, −0,17) et SEI (21 trades, −0,17) perdent.
+
+## v4.500 — Funding : stop au seuil de rentabilité et actifs en mauvaise passe activés par défaut
+- `FUNDING_BE_ON` = 1 et `FUNDING_ASSET_BLOCK_ON` = 1 (paper et réel). Réglages et seuils inchangés (v4.499).
+- Les valeurs déjà enregistrées par l'utilisateur gardent la priorité sur ces défauts.
+
+## v4.501 — Volets de recherche dans les réglages
+- **Réglages du Scalp** : champ « 🔍 Rechercher un réglage » au-dessus de la grille. Recherche par libellé ou par nom technique (ex. « rentabilité », « SCALP_BE »), sans tenir compte des accents ni des majuscules ; plusieurs mots = tous doivent correspondre. Les résultats couvrent aussi les réglages de corrélation, triés (début du nom d'abord). Chaque champ affiche son nom technique et, s'il est modifié, sa valeur actuelle. Le bouton « Enregistrer les champs modifiés » n'envoie que les champs changés (les autres réglages gardent leur valeur enregistrée).
+- **Réglages avancés** : même champ de recherche au-dessus des groupes ; seuls les groupes et réglages correspondants sont affichés.
+- Sans recherche, les deux écrans fonctionnent comme avant.
+
+## v4.502 — Réglages du Scalp : enregistrement en un clic des seuls champs modifiés
+- Les champs modifiés sont surlignés en jaune. Une barre « 💾 Enregistrer (N modifié(s)) » apparaît en haut des onglets Réglages et Corrélation, avec la liste des champs touchés et un bouton « Annuler les modifications ».
+- Un seul clic enregistre uniquement les champs modifiés (ni les autres réglages, ni leurs valeurs enregistrées ne sont renvoyés ni revalidés). Plus de fenêtre à valider : une confirmation verte « ✅ Enregistré : … » s'affiche dans la barre.
+- Les boutons du bas des deux onglets et celui de la recherche (v4.501) utilisent le même enregistrement.
+- Comparaison numérique : « 0.10 » et « 0,1 » ne comptent pas comme une modification.
+
+## v4.503 — Scalp : mode oscillation (l'« ascenseur » exploité), paper et live
+- Principe : quand le prix oscille sans avancer, on joue les bords de la boîte au lieu de l'éviter. Même code en paper et en live (le trade passe par le même ticket que le Scalp).
+- **Détection** : efficacité 1 min < `SCALP_OSC_ER_MAX` (0,15 ; indépendant de `SCALP_ASC_ER_MAX`). **Boîte** : plus haut / plus bas des `SCALP_OSC_BOX_BARS` (12) dernières bougies 5 min, amplitude entre `SCALP_OSC_MIN_AMP_PCT` (0,5 %) et `SCALP_OSC_MAX_AMP_PCT` (3 %).
+- **Entrée** : un REBOND (signal normal, donc pente 1 h et autres filtres inchangés) dans les `SCALP_OSC_EDGE_PCT` (35 %) du bas de la boîte (long) ou du haut (short). Hors du bord, le trade se fait normalement (rien n'est interdit).
+- **Objectif** : `SCALP_OSC_TP_SHARE_PCT` (50 %) de l'amplitude, entre `SCALP_OSC_MIN_TP_PCT` (0,25 %, couvre les frais) et `SCALP_OSC_MAX_TP_PCT` (1,2 %). **Laisser courir** : à l'objectif le trade continue avec un stop suiveur serré `SCALP_OSC_RUN_TRAIL_PCT` (0,15 %).
+- **Stop** : juste hors de la boîte (distance au bord + ½ ATR 5 min), entre 0,3 % (ou 1 ATR 5 min) et `SCALP_OSC_SL_MAX_PCT` (0,8 %), stop réel (pas de stop sur clôture ni élargi). Taille : jamais plus grande que la taille normale ; réduite si le stop est plus large que `SCALP_SL_PCT`.
+- **Durée** maximale `SCALP_OSC_MAX_HOLD_MIN` (30 min) ; elle ne s'applique plus une fois l'objectif atteint (laisser courir).
+- `SCALP_OSC_ON` = 1 par défaut. Le stop au seuil de rentabilité reste réglé par `SCALP_BE_*`.
+- CSV de l'historique : `osc`, `osc_er`, `osc_amp_pct`, `osc_pos_boite` (0 = bas, 1 = haut), `osc_tp_pct`, `osc_sl_pct`.
+- Valeurs de départ non calibrées (aucune bougie historique disponible) : à ajuster après 40 à 60 trades en mode oscillation.
+
+## v4.504 — Scalp : mode continuation (tendance franche), ouverture sur les actifs corrélés, paper et live
+- Constat : en hausse (ou baisse) nette, le Scalp n'avait aucun type d'entrée (ni rebond sur support, ni cassure de zone). Nouveau type de trade `continuation`, actif par défaut (`SCALP_CONT_ON` = 1), même code en paper et en live.
+- **Tendance exigée** : 15 min dans le sens (clôture > moyenne 20 > moyenne 50), pente 1 h sur `SCALP_SLOPE_BARS` bougies dans le sens avec régularité ≥ `SCALP_CONT_MIN_R2` (0,4), H1 pas contraire, mouvement net ≥ `SCALP_CONT_MIN_MOVE_PCT` (0,5 %) sur les 2 dernières heures.
+- **Entrée « repli »** : repli de `SCALP_CONT_PB_MIN_ATR` (0,3) à `SCALP_CONT_PB_MAX_ATR` (2,5) × ATR 5 min depuis l'extrême des `SCALP_CONT_BARS` (12) dernières bougies, puis bougie de reprise (clôture au-delà de l'extrême de la bougie précédente). **Entrée « élan »** (`SCALP_CONT_MOMENTUM_ON`) : bougie forte avec volume ≥ `SCALP_CONT_VOL_MULT` (1,2) × la moyenne au nouvel extrême, sans repli (pour ne pas laisser passer un mouvement).
+- **Garde-fous** : prix pas étiré (≤ `SCALP_CONT_MAX_EXT_ATR` ATR 15 min de la moyenne 20 ; RSI 5 min ≤ `SCALP_CONT_RSI_MAX`), BTC pas contre (long : > −0,5 % ; short : règle habituelle `SCALP_SHORT_BTC_MAX_PCT`), flux ≥ `SCALP_CONT_FLOW_MIN` (0,5) dans le sens quand il est connu, place avant la zone H1 suivante ≥ `SCALP_CONT_MIN_ROOM_PCT` (0,3 %). Restent actifs : actif en mauvaise passe, objectif / perte du jour, mode défensif, marge disponible.
+- **Taille** : marge = `SCALP_CONT_MARGIN_PCT` (20 % = 1/5) du capital courant, notionnel = marge × levier (100 $ de capital, levier 3 → 60 $ de notionnel). Jamais réduite par la corrélation. **Stop** `SCALP_CONT_SL_PCT` (0,2 %), pas d'élargissement ascenseur ni de stop sur clôture. **Objectif** `SCALP_CONT_TP_PCT` (0,6 %), puis laisser courir ; stop au seuil de rentabilité (`SCALP_BE_*`) inchangé. Durée max `SCALP_CONT_MAX_HOLD_MIN` (60 min, sans effet une fois l'objectif atteint).
+- **Actifs corrélés** (`SCALP_CONT_FANOUT_ON`) : quand le trade d'origine est ouvert et que le panier confirme (≥ `SCALP_CONT_BREADTH_MIN` = 60 % des actifs dans le sens), le même sens est pris sur les actifs dont la corrélation 5 min avec l'origine est ≥ `SCALP_CONT_PEER_CORR` (0,5), qui vont dans le sens depuis 30 min, ont la tendance 15 min et la pente 1 h alignées et le prix du bon côté de la moyenne 9 (5 min), les plus forts d'abord, au plus `SCALP_CONT_MAX_OPEN` (5) trades de continuation ouverts (5 × 1/5 = tout le capital en marge). Au plus une grappe par sens toutes les 10 min.
+- Statistiques : ligne CONTINUATION dans la carte Scalp ; CSV : `continuation`, `cont_type` (repli / elan / suiveur), `cont_mouvement_2h_pct`, `cont_repli_atr`, `cont_suit` (actif d'origine), `cont_correlation`, `cont_panier_pct`.
+- À savoir : stop 0,2 % proche du bruit 5 min de certains actifs ; frais aller-retour ≈ 0,09 % du notionnel (près de la moitié du stop). Les valeurs de départ ne sont pas calibrées (aucune bougie historique) : juger après 30 trades, ligne CONTINUATION et colonne `cont_type` du CSV.
+
+## v4.505 — Continuation : raison de non-entrée visible (diagnostic, aucun changement de décision)
+- Chaque actif analysé garde la raison précise pour laquelle la continuation n'est pas prise : « trop étiré (3,1 ATR 15 min > 2,5) », « RSI 5 min trop haut (81) », « pente 1 h irrégulière (R² 0,31 < 0,40) », « pente 1 h contre le sens », « mouvement 2 h trop faible », « 15 min neutre », « H1 contraire », « repli hors fourchette », « repli en cours, pas de bougie de reprise », « pas de repli, dernière bougie sans élan », « élan sans volume »…
+- Où la voir : bouton « Diagnostiquer maintenant » (ligne « continuation (N min) : … » de chaque actif) et, dans la carte Scalp, une ligne de synthèse « Continuation, pourquoi pas de trade » (comptage par raison sur les actifs analysés depuis 15 min, détail par actif au survol).
+- Aucun seuil ni aucune décision modifiés.
+
+
+## v4.506 — bougies BTC/ETH, continuation dès le début du mouvement, motif du mode défensif, bandeau « aucun signal »
+Constat (diagnostic de 14 h 20) : marché en baisse depuis plus d'1 h, mais 15 actifs sur 19 « 15 min neutre » et BTC / ETH / TAO « historique insuffisant ».
+- **Correctif (bougies)** : le cache de bougies est partagé par (actif, unité de temps) ; un premier appel à 30 bougies (calcul de la variation BTC) privait les suivants des 60 bougies demandées (EMA50 15 min). Le cache se recharge maintenant si l'historique demandé est plus long que celui en mémoire ; la variation BTC demande 60 bougies. BTC, ETH, TAO redeviennent évaluables (rebond/cassure comme continuation).
+- **Continuation précoce** (`SCALP_CONT_EARLY_ON`, 1) : l'EMA50 15 min (~12 h) n'est croisée qu'après une longue baisse/hausse. Est aussi accepté « prix du bon côté de l'EMA20 15 min ET EMA20 orientée dans le sens depuis 1 h » ; la pente 1 h régulière (R²), le mouvement 2 h, l'étirement, le RSI, BTC, le flux et la place avant la zone H1 restent exigés. Le trade porte `cont.early` = vrai. 0 = ancien critère.
+- **Diagnostic** : un signal de continuation valide mais refusé plus loin (mode défensif « stop dans le bruit », capital, pause…) affiche « signal refusé — motif exact » au lieu de rester muet.
+- **Bandeau « aucun signal »** (toutes les pages, bouton « J'ai pris connaissance ») : visible si le Scalp est actif (fenêtre ouverte), si le panier bouge d'au moins `SCALP_NOSIG_MOVE_PCT` (0,5 %) sur 30 min et si aucun signal valide n'a été vu depuis `SCALP_NOSIG_MIN` (30 min). Il indique la durée, le mouvement, le mode défensif éventuel et les motifs principaux. L'acquittement est mémorisé par épisode (réaffiché après 60 min si toujours sans signal, ou à l'épisode suivant). `SCALP_NOSIG_ON` = 0 le supprime. Nouveau point d'API léger `/api/scalp/nosig`.
+
+## v4.507 — pause du Scalp autour des annonces macro (USD, impact fort)
+- **Nouveau fichier `macro_events.py`** (à déposer). Calendrier en deux sources : (1) flux JSON public de calendrier économique téléchargé en arrière-plan (toutes les 6 h, réessai 15 min en cas d'échec) ; (2) filet de sécurité sans réseau : emploi US (1er vendredi du mois, 8 h 30 New York, heure d'été/hiver gérée) et décisions FOMC 2026 (14 h New York, liste à compléter chaque année dans `FOMC_ALL_2026`). Si le fichier n'est pas déposé, la pause est simplement inactive.
+- **Pause** (`SCALP_MACRO_ON`, 1) : de `SCALP_MACRO_BEFORE_MIN` (10) minutes avant à `SCALP_MACRO_AFTER_MIN` (20) minutes après l'annonce, **aucune nouvelle entrée** (paper et live, rebond, cassure, continuation et grappe). Les positions ouvertes sont gérées normalement. Refus journalisé « pause macro : … ».
+- Pendant la pause, le bandeau « aucun signal » est coupé. La carte Scalp affiche la pause en cours, les 4 prochaines annonces (UTC, dans N min) et l'état du flux ; le diagnostic par actif affiche « ⏸ pause macro ».
+- Le CPI, le PCE et les autres annonces n'arrivent que par le flux (leurs dates ne sont pas codées en dur) : si la carte affiche « flux indisponible », seuls l'emploi et la Fed sont protégés.
+
+
+## v4.508 — « Dernière erreur technique » s'efface quand l'appel suivant réussit
+La dernière erreur technique du Scalp (réglages) restait affichée indéfiniment, même après le retour à la normale (ex. 429 de limite de débit Hyperliquid sur l'univers). Elle est maintenant effacée dès que la même source réussit : mise à jour de l'univers (« univers : … ») et chargement des bougies d'un actif (« bougies X : … »). Les autres erreurs restent affichées jusqu'à leur propre succès ou remplacement. Aucun autre changement.
+
+## v4.509 — suivi après sortie du stop de rentabilité + résultats par situation de marché (observation seule)
+Aucune règle de trading modifiée.
+- **Après la sortie** : pour chaque trade Scalp coupé par le « STOP SEUIL RENTABILITE », 65 min après la sortie le bot relit les bougies 5 min des 60 minutes suivantes et calcule ce qu'aurait donné « tenir » : objectif (`tp_pct`) ou stop initial (`sl_pct`) touché en premier, sinon cours à +60 min ; dans une même bougie 5 min, le stop passe d'abord (prudent). Verdict par trade : **coûté** (tenir > sortie de plus de 0,05 %), **protégé** (tenir < sortie de plus de 0,05 %) ou **neutre**, avec l'écart en % du prix. Les anciens trades sortis par ce stop sont évalués aussi (3 par cycle de 2 min). Résultat stocké dans le trade (`post_exit`), affiché dans l'onglet corrélation du Scalp (« Stop de rentabilité : que se passe-t-il après la sortie ? ») et exporté dans le CSV (`post_sortie_*`, `cont_precoce`).
+- **Tableaux par situation** (onglet corrélation, net de frais, « échantillon faible » sous 10 trades) : par sens, par séance (UTC), par mouvement du panier sur 30 min relatif au sens du trade, par efficacité de l'actif sur 1 h, par type de sortie.
+- Ne pas modifier l'armement / le verrouillage du stop de rentabilité avant ~30 trades évalués.
+
+
+## v4.510 — continuation : la tendance se juge sur l'horizon du Scalp (bougies 5 min des 3 dernières heures)
+Constat (diagnostic de 16 h 50, chute brutale) : la continuation restait bloquée par des outils trop longs pour des trades de 10 à 90 min — pente 1 h sur 12 heures (positive à cause des heures précédant la chute), structure H1 sur la dernière bougie 1 h clôturée (en retard d'une heure sur le prix actuel), EMA 15 min.
+- **`SCALP_CONT_SHORT_ON` (1)** : la tendance est lue sur les `SCALP_CONT_TREND_BARS` (36 = 3 h) dernières bougies 5 min : pente de la régression des clôtures dans le sens du trade, régularité (R² ≥ `SCALP_CONT_MIN_R2_5M`, 0,3) et **confirmation par la dernière heure** (pente des 12 dernières bougies 5 min dans le même sens ; sinon « dernière heure en sens contraire » = rebond/repli, pas de continuation). Le mouvement net sur 2 h (≥ 0,5 %), l'étirement (mesuré par rapport à la moyenne 3 h en 5 min), le RSI, BTC, le flux et la place avant la zone H1 suivante restent exigés. Les EMA 15 min, la structure H1 et la pente 1 h ne décident plus (la structure H1 reste dans le CSV, `t1h`, et les zones H1 servent toujours à mesurer la place disponible). Valeur 0 = ancien critère (15 min + pente 1 h).
+- Trades marqués `cont.court` (CSV : `cont_court`). Motifs de diagnostic : « pente 3 h (5 min) contre le sens », « tendance 3 h irrégulière », « dernière heure en sens contraire », « trop étiré ».
+
+
+## v4.511 — continuation : stop adapté à la volatilité (taille inchangée)
+Constat (trades #585 BTC et #586 AAVE, 17 h 30) : stop de 0,2 % = 0,34 × et 0,15 × l'ATR 5 min (0,58 % et 1,30 %) ; AAVE coupé en 1 seconde, BTC en 2,5 minutes.
+- `SCALP_CONT_SL_ATR_ON` (1) : stop = max(stop de base 0,2 %, `SCALP_CONT_SL_ATR` (1,5) × ATR 5 min), plafonné à `SCALP_CONT_SL_MAX_PCT` (0,8 %). **La taille reste 1/5 du capital en marge** (choix de l'utilisateur) : la perte maximale par trade monte avec le stop (à ×3 : 0,12 % du capital à 0,2 %, 0,48 % à 0,8 % ; jusqu'à 5 trades corrélés d'une grappe).
+- Quand le stop est élargi : objectif = max(`SCALP_CONT_TP_PCT`, `SCALP_CONT_TP_RR` (2) × stop) ; armement du stop de rentabilité = max(armement global, 0,5 × stop) ; suiveur = max(suiveur global, 0,5 × stop).
+- Rien n'est refusé pour volatilité excessive ; au-delà du plafond, le stop reste à 0,8 % (donc dans le bruit si l'ATR 5 min dépasse ~0,55 %). `sl_ticket_pct` (CSV) donne le stop effectif ; `cont.sl_base`, `cont.sl_eff`, `cont.atr5_pct` sont enregistrés dans le trade.
+
+## v4.512 — Top-down : fourchette et scénario argumenté (information seulement)
+Demande : situation de consolidation après une forte baisse (BTC −3,85 % puis stabilisation) → lecture « swing » avec fourchette entre le niveau le plus bas et le plus haut, et prédiction argumentée.
+- Nouvelle fonction `mtf_analysis.range_scenario` : fourchette = plus bas / plus haut des `MTF_RANGE_BARS` (20) dernières bougies Daily ; « consolidation » si sa hauteur ≤ `MTF_RANGE_MAX_ATR` (7) ATR Daily et ≥ 2 contacts de chaque côté ; nombre d'allers-retours = traversées du milieu ; position du prix en % de la fourchette.
+- Arguments chiffrés (+1 / 0 / −1) : tendance Daily, tendance H4, position dans la fourchette (haut = rejet probable, bas = rebond probable), momentum H4 sur 24 h → « penche haussier / baissier / neutre » (|score| ≥ 2).
+- Deux scénarios écrits avec leurs niveaux : A) rejet ou rebond sur la borne, retour vers le milieu puis l'autre borne, invalidé par une clôture Daily au-delà de la borne ± 0,25 ATR ; B) cassure, objectif = hauteur de la fourchette projetée.
+- Affiché dans le diagnostic de l'onglet Indicateurs (ligne « 🔮 SCÉNARIO ») et enregistré dans les raisons de chaque trade Top-down ouvert (« scenario : … »).
+- **Aucun filtre, aucune entrée ne dépend de ce calcul.** Désactivable : `MTF_SCENARIO_ON` = 0. Lecture en cache seul (aucune requête en plus).
+- Les entrées restent celles du moteur existant : zone Daily/H4 + signal de bougie (+ figure double sommet/creux avec `MTF_DOUBLE_PATTERN_ENABLED`) ; la tolérance de tendance se règle par `ACCUMULATION_TREND_MODE` / `SPOT_ACCUM_TREND_MODE`.
+
+## v4.513 — Scénario : cassure de fourchette et bornes sur les zones Daily (information seulement)
+Constat (diagnostic du 29/10, 21 h) : BTC sorti par le bas de sa fourchette de 20 jours affichait « prix à −11 % · pas de consolidation nette » au lieu de décrire la cassure ; une fourchette fixée par un seul pic (1 contact de chaque côté).
+- **Sortie de fourchette** : prix au-delà de 0,25 ATR Daily d'une borne → le scénario décrit la **cassure** (« sortie par le bas / par le haut »), son objectif (hauteur de la fourchette projetée) et ce qui l'annule (clôture Daily de retour dans la fourchette = risque de piège). L'argument « prix sous / au-dessus de la fourchette » compte −1 / +1 dans le score.
+- **Bornes** : quand un support et une résistance Daily distincts encadrent le prix, la fourchette va du haut du support au bas de la résistance (source indiquée entre crochets : « zones Daily » ou « extrêmes des N derniers jours »). Dans la zone de support ou de résistance, le prix est encore *dans* la fourchette ; la sortie se compte au-delà de la zone entière.
+- Toujours aucun filtre ni entrée dépendant de ce calcul ; `MTF_SCENARIO_ON` = 0 pour le couper.
+
+## v4.514 — Continuation : le meneur n'entre que si le panier suit ; les refus sont suivis pour apprendre
+Constat (continuation depuis #587, 29-30/10) : 7 groupes confirmés (meneur + suiveurs, panier ≥ 60 % dans le sens) = 24 trades, **+1,74 $** ; 8 meneurs seuls (panier < 60 %) = **−2,26 $** (7 pertes). Les 7 longs de la nuit étaient tous des meneurs seuls, stoppés sans jamais monter.
+- **`SCALP_CONT_LEADER_BREADTH_ON` (1)** : le meneur n'entre que si l'étendue du panier atteint `SCALP_CONT_BREADTH_MIN` (60 %), le même seuil que pour la grappe. 0 = comportement d'avant. Étendue non mesurée : on n'empêche pas.
+- **Rien d'autre ne change** : suiveurs, grappe (plafond 5, 10 min), stop adapté à l'ATR (v4.511), objectif, stop de rentabilité et trailing sont inchangés.
+- **`SCALP_CONT_SHADOW_ON` (1)** : chaque meneur refusé est suivi (un par actif et par 15 min) ; 65 min plus tard, on rejoue ses bougies 5 min avec le stop et l'objectif qu'aurait reçus un vrai trade (stop d'abord sur la même bougie, frais 0,09 %). Le Scalp → « corr » affiche : refus suivis, objectifs / stops atteints, résultat hypothétique net. Observation seule, rien n'est ouvert.
+- Lecture : si le total hypothétique devient nettement positif sur 30 refus ou plus, la règle coûte de l'argent et sera revue ; sinon, elle protège.
+- Nouvelle table dans « corr » : continuation par étendue du panier au déclenchement (≥ 60 % / < 60 %). Le CSV contient déjà `cont_panier_pct` (étendue pour les meneurs aussi).
+
+## v4.515 — Version en cours et statut du serveur (badge dans l'en-tête)
+- Nouveau badge **« 🖥 v4.515 · 3 h 12 min »** dans l'en-tête, à côté de « WEBSOCKET OK » : version du bot et durée de fonctionnement. Vert = tout va bien ; orange = page et bot à des versions différentes (le badge affiche alors « ⚠ page vX »), volume persistant non configuré, dernier cycle > 30 s ou erreur technique du Scalp ; rouge = moteur arrêté, dernier cycle > 90 s ou WebSocket instable.
+- Un clic ouvre le panneau : version du bot (et build) et de la page, démarrage et durée, **numéro de redémarrage** (il doit augmenter à chaque déploiement), volume persistant (✓ ou ⚠), moteur et trading, **dernier cycle**, **WebSocket (âge du dernier prix)**, taille de la base, disque libre, mémoire, Scalp (état, mode, trades ouverts, dernier scan, **dernière erreur technique**, état du calendrier macro), heure du serveur UTC.
+- Nouvelle route `GET /api/server/status` (connexion requise), interrogée toutes les 15 s ; le bot enregistre l'heure de son dernier cycle (`_last_cycle_ts`). Aucun effet sur le trading.
+
+## v4.516 — Laboratoire de stops (observation seule)
+- **But** : savoir, avec des données, si le stop de rentabilité (BE) empêche des gains et quelle règle de stop serait la meilleure. Aucune sortie réelle n'est modifiée.
+- **Principe** : une fois la durée maximale d'un trade Scalp écoulée (+ 6 min), ses bougies 5 min sont rejouées depuis l'entrée avec 7 règles : actuelle, sans stop de rentabilité, rentabilité tardive (80 % de l'objectif), stop réduit (−½ stop), deux temps, verrou progressif (50 % du gain maximal), suiveur sur ATR (gain maximal − 1,5 × ATR 5 min). Stop testé avant le gain dans une même bougie (prudent), frais 0,09 %, laisser courir comme en réel.
+- **Lecture** : onglet Scalp › « corr », bloc « 🧪 LABORATOIRE DE STOPS » : net cumulé par règle, tous trades et par classe de pic (< 0,4 / 0,4–0,8 / ≥ 0,8 %), comparé au réel. « Règle actuelle » doit rester proche du réel (calibrage). Décider à partir de 30 trades ou plus par classe.
+- **Limite** : bougies 5 min (l'ordre des ticks dans une bougie est inconnu) ; trades de moins de 5 min peu informatifs.
+- Réglage : `SCALP_LAB_ON` (1 par défaut ; 0 = arrêt). Fichiers : scalp_crypto.py, bot_engine.py, api.py, index_src.html, index.html.
+
+## v4.517 — Ordres sur zone (programmés par le bot)
+- **Principe** : toutes les minutes, pour chaque actif de `ZONEORD_SYMBOLS` (BTC, ETH, HYPE, TAO, SUI), le bot lit les zones Daily et la tendance Daily. Si le prix a quitté un support (à plus de 0,5 ATR Daily, moins de 4) il programme un **rebond** (ordre « rebond confirmé » du Trading Manuel) sur le haut de cette zone ; symétriquement un **recul** sur le bas de la résistance quittée.
+- **Sens et tendance** : pas d'achat si la tendance Daily est baissière, pas de vente si elle est haussière.
+- **Stop / objectif** : stop au-delà de la zone (0,3 ATR Daily, maximum 6 %) ; objectif avant la zone opposée (tampon 0,3 %), plafonné à 4 × le stop, minimum 1,5 × le stop (sinon pas d'ordre) ; puis suiveur (« laisser courir »).
+- **Annulation automatique** : zone cassée (0,5 ATR Daily au-delà), tendance Daily devenue contraire, zone disparue après recalcul, ou 48 h sans déclenchement. Contrôle refait juste avant l'ouverture.
+- **Paper puis live** : `ZONEORD_LIVE` = 0 (paper) par défaut ; à passer à 1 après avoir jugé le bilan (carte « 🎯 ORDRES SUR ZONE » en haut des ordres programmés : en attente, ouverts, clos, net, annulés, expirés, et la raison de chaque décision par actif). Les ordres paper et live sont comptés séparément.
+- Réglages `ZONEORD_*` (Réglages avancés). Les ordres sont des « ordres libres » (étiquette conservée) portant la marque `zone_order`. Fichiers : zone_orders.py (nouveau), manual_trading.py, bot_engine.py, api.py, index_src.html, index.html.
+
+## v4.518 — Ordres sur zone : portée réaliste
+- Correctif : un ordre pouvait être programmé sur un niveau à 11 % du prix (ETH, #636) avec 48 h de validité. Distance maximale ramenée de 4 à **1,5 ATR Daily** (≈ ce que le prix parcourt en 2 jours).
+- Un ordre déjà programmé est **annulé** si le prix s'éloigne à plus de 1,5 fois cette distance (« le retour n'est plus attendu »). Les ordres trop lointains déjà en place sont donc annulés au cycle suivant (1 min).
+
+## v4.519 — Ordres sur zone : données Daily chargées par le module
+- Correctif : les ordres sur zone lisaient les bougies Daily dans le cache seul, rempli par d'autres modules (Top-Down, Swing Support) : un actif non suivi par eux restait sans données. Le module charge maintenant lui-même les bougies Daily de ses actifs (une requête par bougie Daily et par actif).
+- Garde-fou : bougies Daily plus vieilles de 2,2 jours ou moins de 60 bougies = aucun ordre, et la raison s'affiche dans la carte « 🎯 ORDRES SUR ZONE ».
+
+## v4.520 — Ordres sur zone : tendance H4 enregistrée (observation seule)
+- Chaque ordre sur zone enregistre la tendance H4 et la position du prix par rapport à la moyenne 20 H4, à la création (`h4_create`) et au déclenchement (`h4_fire`). Aucun effet sur les décisions.
+- La carte « 🎯 ORDRES SUR ZONE » regroupe les trades clos par tendance H4 au déclenchement et selon que le prix était déjà du bon côté de la moyenne 20 H4 (nombre, gagnants, net). Décider à partir d'une vingtaine d'ordres clos.
+- Correctif : le contrôle juste avant l'ouverture (v4.517) ne lit plus que le cache (jamais de requête réseau dans le fil des prix).
+
+## v4.521 — Laboratoire de stops : variante « verrou à +0,2 % »
+- Constat (trades #632, #633, #637, #638) : le stop de rentabilité est posé à +0,10 % alors que les frais font 0,09 % ; les sorties se font à +0,05 / +0,10 %, soit un net de −0,02 à 0,00 $ malgré des pics de 0,27 à 0,63 %.
+- Le laboratoire rejoue maintenant aussi la règle « stop de rentabilité à +0,2 % » (observation seule). Les trades déjà rejoués sont recalculés avec cette variante (2 par passage).
+
+## v4.522 — Ordres sur zone : largeur de zone plafonnée, messages chiffrés
+- Constat (premier bilan) : presque aucun ordre possible : zones Daily démesurées sur consolidation (stop 5,4 % sur BTC, 9,9 % sur TAO ; prix « dans la zone » en permanence). Plafond de largeur propre aux ordres sur zone : `ZONEORD_ZONE_MAX_WIDTH_ATR` = 2 ATR Daily (n'affecte pas le Top-Down).
+- Les raisons affichées donnent maintenant les bornes de la zone, la distance en ATR et les limites.
+
+## v4.523 — Ordres sur zone : stop selon la volatilité
+- Le stop n'est plus posé au-delà de toute la zone (trop large sur zones épaisses, ex. 5,4 % sur BTC) mais au plus à `ZONEORD_SL_MAX_ATR` (1 ATR Daily) au-delà du bord ; le risque dépend de la volatilité, pas de la largeur de la zone (0 = ancien comportement).
+- `ZONEORD_MIN_DIST_ATR` : 0,5 → 0,1. Un prix qui s'approche de la zone par le bon côté est le meilleur moment pour poser l'ordre ; seul un prix déjà dans la zone est refusé. (Si la valeur 0,5 a été enregistrée dans les réglages, la mettre à 0,1.)
+
+## v4.524 — Scalp : échelle de verrous TP1 / TP2 / TP3 (désactivée par défaut)
+- Réglage `SCALP_LADDER_ON` = 0 par défaut (à activer en paper). Niveaux en % du prix : `SCALP_LADDER_TP1` 0,56, `SCALP_LADDER_TP2` 0,6, `SCALP_LADDER_TP3` 1,0.
+- Tant que le prix progresse le trade court. Quand le gain maximal dépasse un palier de `SCALP_LADDER_PROG_PCT` (0,03 %), le stop monte AU palier : le prix qui revient sur 0,56 % ferme le trade (« STOP PALIER »), idem à 0,6 % puis 1 %. Le stop de rentabilité (+0,1 % dès 0,4 %) reste actif avant TP1.
+- À TP3 (objectif du trade = 1 %) le suiveur habituel (`SCALP_RUN_TRAIL_PCT`, ou l'échelle du stop en continuation) prend le relais.
+- Pourquoi la progression de 0,03 % : sans elle, le stop serait posé au palier à l'instant même où le prix le touche et fermerait aussitôt.
+- Modes : tous ceux dont l'objectif atteint TP1 (continuation, rebond). L'oscillation (objectif < 0,56 %) garde sa sortie. S'applique aux NOUVEAUX trades.
+- Les paliers 0,56 et 0,6 sont distants de 0,04 % : le deuxième ajoute peu (moins que les frais, 0,09 %).
+
+## v4.525 — Ordres sur zone : zones H4 et au moins 2 contacts
+- Constat : le bot visait la zone formée par un seul pic isolé (haut du 29/10 à 23 h) : un pivot suffisait à créer une zone, et les pivots Daily ne sont confirmés qu'après 2 jours.
+- Zones calculées sur le **H4** (`ZONEORD_ZONE_H4` = 1 ; 0 = Daily) : 120 bougies (20 jours), pivot confirmé en 8 h. ATR, distances, stops et tendance restent mesurés/lus en Daily : les réglages `ZONEORD_*` (en ATR Daily) gardent le même sens.
+- **Au moins 2 contacts** par zone (`ZONEORD_MIN_TOUCHES` = 2) : un pic isolé ne forme plus une zone.
+- Largeur maximale d'une zone ramenée de 2 à 1 ATR Daily (≈ 2 ATR H4) pour les zones H4.
+- La carte indique pour chaque zone : unité de temps, nombre de contacts et ancienneté du dernier contact. Les ordres déjà programmés dont la zone n'existe plus dans ce nouveau calcul sont annulés au cycle suivant.
+
+## v4.526 — Ordres sur zone : lecture de la fenêtre récente (10 h, bougies 15 min)
+- Remplace les zones longues (20 jours) par la lecture des **10 dernières heures** (`ZONEORD_REC_HOURS`) en bougies 15 min : **sommet** et **base** de la fenêtre. Un niveau n'existe que s'il a été visité au moins 2 fois (`ZONEORD_REC_MIN_VISITS` ; une visite = des bougies dont la mèche l'atteint, groupées à moins de 2 bougies d'écart) : un pic isolé ne compte pas.
+- Short sur le sommet / long sur la base, si le prix est du bon côté du niveau, à au plus 60 % de la hauteur de la fenêtre, et si la fenêtre est assez ample (≥ 3 ATR 15 min). Stop = 1 ATR 15 min au-delà du niveau ; objectif = niveau opposé (ou 60 % de la fenêtre), plafonné à 4 × le stop, minimum `ZONEORD_MIN_RR` ; suiveur après l'objectif. Tendance Daily conservée comme filtre de sens.
+- La carte indique pour chaque actif : la fenêtre (bas–haut), le prix, l'élan de la dernière heure, et pour chaque niveau : visites, rejet moyen (recul dans les 4 bougies qui suivent chaque visite, en % de la fenêtre) et ancienneté de la dernière visite.
+- Annulation : niveau dépassé / cassé de 1 ATR 15 min, tendance Daily contraire, niveau disparu de la fenêtre au recalcul, prix trop éloigné, ou **4 h** sans déclenchement (`ZONEORD_REC_EXPIRY_H`).
+- `ZONEORD_RECENT_ON` = 0 revient aux zones H4 / Daily de la v4.525. Les ordres de l'ancien mode encore programmés sont annulés au cycle suivant.
+
+## v4.527 — Fenêtre récente : sommets et bases intermédiaires
+- Constat (bilan v4.526) : marché en baisse sur la dernière heure, donc le haut absolu des 10 h est en début de fenêtre et la base se forme maintenant : une seule visite chacun, aucun ordre.
+- Les niveaux sont maintenant les **sommets / bases intermédiaires** de la fenêtre : pivots 15 min regroupés (à moins de `ZONEORD_REC_MERGE_ATR` x ATR 15 min, largeur maximale `ZONEORD_REC_ZONE_WIDTH_ATR`), au moins 2 pivots par niveau. Résistance = niveau le plus proche au-dessus du prix (short), support = le plus proche en dessous (long).
+- La carte indique visites (pivots), rejet après le dernier contact (% de la fenêtre) et ancienneté.
+- Objectif : niveau opposé le plus proche s'il offre au moins `ZONEORD_MIN_RR` x le stop, sinon extrême de la fenêtre (le plus loin que le prix a déjà été).
+
+## v4.528 — Ordres sur zone : un seul sens à la fois par actif
+- Un long sur la base et un short sur le sommet peuvent être programmés ensemble (le prix touchera l'un des deux en premier). Dès qu'une position (ou une ouverture en cours) existe sur l'actif, l'ordre sur zone opposé est annulé, et un ordre ne se déclenche pas s'il y a déjà une position sur l'actif. Contrôle au cycle (1 min) et juste avant le déclenchement.
+
+## v4.529 — Origine visible des ordres et trades
+- Pastille d'origine dans les ordres programmés, les positions ouvertes et l'historique (colonne « Source » et colonne « source » du CSV) : « 🎯 Auto zone » (ordre programmé par le bot sur la fenêtre récente), « ✋ Manuel » (ordre libre créé à la main), « Scalp », ou le nom de la stratégie (Swing Support, Accumulation...).
+- Filtre « Origine » dans l'historique pour isoler chaque famille (statistiques et export CSV du filtre affiché). Champ `origin` ajouté aux ordres et aux lignes d'historique.
+
+## v4.530 — Ordres sur zone : verrou progressif et durée maximale (y compris sur les positions déjà ouvertes)
+- Verrou progressif (`ZONEORD_LOCK_ON`) : dès que le gain maximal atteint 33 % de la distance à l'objectif (`ZONEORD_LOCK_ARM_FRAC`), le stop garantit 50 % du gain maximal (`ZONEORD_LOCK_FRACTION`) ; il ne fait que monter (long) / descendre (short). Mécanisme du Trading Manuel existant (v4.343), sortie « STOP DYNAMIQUE ».
+- Durée maximale (`ZONEORD_HOLD_H` = 6 h, 0 = illimitée) : la position est fermée au marché (« DUREE MAXIMALE ») ; sans effet une fois le suiveur de l'objectif enclenché.
+- Les positions sur zone DÉJÀ OUVERTES reçoivent ces règles au cycle suivant (1 min) ; la durée se compte depuis leur ouverture réelle.
+
+## v4.531 — Un trade qui progresse n'est plus coupé par la durée maximale
+- À l'échéance de la durée maximale (ordres sur zone : `ZONEORD_HOLD_H` ; Scalp : durée du mode, `SCALP_HOLD_RUN_ON` = 1), un trade **en gain** n'est plus fermé : le suiveur de l'objectif s'enclenche (stop = plus haut − suiveur, ne fait que monter / descendre) et le trade court tant qu'il progresse ; il sort dès qu'il recule du suiveur.
+- Un trade en perte ou à zéro à l'échéance est fermé comme avant. `SCALP_HOLD_RUN_ON` = 0 rétablit la fermeture à l'échéance pour le Scalp.
+
+## v4.532 — Scalp : « tendance soutenue » (mouvement tenu ~30 min sans repli) + détection de sortie de zone
+- **Constat** (467 trades Scalp du 19 au 30/10) : le rebond dans une tendance saine (panier corrélé, 15 min dans le sens) gagnait (+5,95 $ sur 103 trades) ; la continuation (repli ou élan avec volume) ne gagnait pas (−1,45 $ sur 41). Une montée lisse sans repli (SUI/TAO du 30/10 soir) n'était prise par aucun mode.
+- **Détection** (`sus_measure`, pur) sur les bougies 5 min des SUS_MIN dernières minutes (30) : mouvement net ≥ max(0,35 %, 2 ATR 5 min), efficacité ≥ 0,45, repli maximal ≤ 1,5 ATR 5 min, prix du bon côté de la moyenne 9, dernière bougie pas franchement contraire. Les va-et-vient sont tolérés.
+- **Entrée** : repli d'abord, puis (si refusé) tendance soutenue, même sens que le panier, mêmes garde-fous que la continuation (BTC, flux, place avant la zone H1, le meneur n'entre que si le panier suit) + étirement ≤ 4 ATR 15 min, RSI ≤ 93. Les actifs corrélés peuvent suivre.
+- **Stop** : max(SUS_SL_MIN 0,25 %, 1,3 × ATR 5 min, **1,3 × le va-et-vient observé sur 1 h**) borné à 0,8 % ; objectif ≥ 2 × le stop puis suiveur ; stop de rentabilité armé à la moitié du stop. Taille inchangée (1/5 du capital en marge).
+- **Sortie de zone** (`sus_end`) : recul ≥ max(1,2 ATR 5 min, 1,3 × bruit habituel) depuis l'extrême des 30 min, ou 2 clôtures du mauvais côté de la moyenne 9. L'actif passe en phase « fin » (visible), les autres modes continuent de tourner. Trade ouvert EN GAIN : suiveur serré (0,15 %) ; en perte ou nul : durée restante 15 min, stop inchangé.
+- Réglages : SCALP_SUS_ON (1) et SCALP_SUS_* (visibles dans les réglages). Même mode (paper/live) que le Scalp. Bloc « ⟿ Tendance soutenue » dans la carte Scalp ; événements « zone » dans le journal.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.533 — Ordres sur zone : le sens autorisé suit la tendance H1 (le Daily reste affiché)
+- Constat : un ordre sur zone vit 4 h et est tenu 6 h ; un veto de la tendance Daily (ex. HYPE : short refusé parce que le Daily est haussier alors que le fond 1 h est baissier) est trop lent pour cet horizon. Le Scalp lui-même n'utilise pas le Daily pour entrer.
+- Fenêtre récente : refus d'un long en H1 baissière / d'un short en H1 haussière, et annulation d'un ordre quand l'H1 devient contraire. Le Daily reste affiché dans la carte (« tendance H1 baissiere (Daily haussiere) ») et sur l'ordre.
+- Réglage ZONEORD_REC_TREND_H1 (1 = H1, 0 = Daily comme avant). Les zones H4 / Daily (ZONEORD_RECENT_ON = 0) et le mode Tendance ne sont pas touchés.
+- Fichiers : zone_orders.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.534 — Scalp : pas de continuation contre l'H1 ; ordres sur zone : tolérance au glissement de la fenêtre
+- **Constat 30/10 (44 trades Scalp, −3,92 $)** : longs de continuation pris avec l'H1 baissière : 14 trades, 2 gagnants, 7 stops loss, −2,34 $ (la semaine d'avant : 0 sur 7) ; avec l'H1 neutre : 2 sur 2, +0,48 $. Stops loss de la journée : 15, aucun gagnant, pic moyen +0,14 % (jamais en gain).
+- **Continuation** (repli, élan, suiveur ET tendance soutenue) : refusée quand l'H1 est contraire au sens (long en H1 baissière, short en H1 haussière). H1 neutre ou dans le sens : inchangé. Motif visible : « continuation long refusée : H1 baissiere (contraire) ». Réglage SCALP_CONT_H1_BLOCK (1 par défaut ; 0 = comme avant). Le mode Tendance et les autres modes (rebond, oscillation) ne sont pas touchés.
+- **Ordres sur zone** : 16 des 19 annulations du 30/10 étaient des « recalculs » (la fenêtre de 10 h glisse, le niveau n'est plus le plus proche) avant d'avoir pu se déclencher. L'ordre reste valable tant qu'une zone de la fenêtre retrouve son niveau (même si ce n'est plus la plus proche), et sinon bénéficie d'une grâce de ZONEORD_REC_GRACE_H heures (2 par défaut ; 0 = annuler tout de suite) depuis sa création. Niveau dépassé, tendance H1 contraire, prix trop éloigné : annulation immédiate comme avant.
+- Fichiers : scalp_crypto.py, zone_orders.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.535 — Ordres sur zone : qualité du niveau notée sur chaque ordre et exportée (observation seule)
+- Constat 31/10 : 7 ordres sur zone clos cette nuit, 6 stops loss (−2,02 $), pic moyen +0,14 % ; depuis le début 10 clos, 2 gagnants, −0,73 $. Le CSV ne dit rien de la qualité du niveau au moment de l'ordre : impossible de savoir quels setups gagnent.
+- Chaque ordre sur zone (fenêtre récente) enregistre à sa création : visites du niveau, rejet moyen (% de la fenêtre), ancienneté du dernier contact (min), hauteur de la fenêtre (ATR 15 min et %), position du prix dans la fenêtre, élan 1 h, distance au niveau (ATR 15 min, % de la fenêtre), RR, stop en ATR 15 min, ATR 15 min %, tendance H1 et Daily.
+- Export CSV de l'historique : 14 colonnes « zo_* » en fin de ligne (vides pour les autres trades). Les anciens ordres n'ont pas ces valeurs.
+- AUCUNE règle de décision ne change. Après ~20 ordres clos avec ces colonnes, on décide d'un filtre sur les chiffres.
+- Fichiers : zone_orders.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.536 — Diagnostic Scalp : la raison de la tendance soutenue sur chaque ligne (information seule)
+- Le diagnostic par actif n'affichait que le motif de la continuation ; celui de la tendance soutenue n'apparaissait qu'au survol de la carte. Chaque ligne affiche maintenant : « tendance soutenue : EN COURS (hausse depuis N min, mouvement, efficacité, repli) », « terminée il y a N min (motif) » ou « tendance soutenue (N min) : <raison du refus> » (mouvement trop faible, efficacité, repli, étirement, RSI, BTC, flux, zone H1, H1 contraire…).
+- Aucune règle de décision ne change. Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.537 — Ordres sur zone : flux d'achats agressifs enregistré (observation seule) + pastille « 🎯 AUTO ZONE »
+- **Constat** : les ordres sur zone respectent la tendance H1 et la fenêtre, mais ne regardent pas le flux des transactions (le Scalp, lui, refuse une continuation à contre-flux). Impossible de savoir aujourd'hui si un ordre parti contre le flux perd plus.
+- **Flux** : à la création de l'ordre puis au déclenchement, le bot note la part d'achats agressifs sur les 10 dernières minutes et le nombre de transactions (`flow_create`, `flow_fire` dans l'ordre). À la création, le bot s'abonne à la volée au flux de l'actif s'il n'y est pas déjà (la première lecture peut donc être vide). Aucun filtre : l'ordre n'est jamais bloqué ni annulé à cause du flux.
+- **CSV de l'historique** : 5 colonnes en fin de ligne : `origine` (zone / manuel / scalp…), `zo_flux_creation_pct`, `zo_flux_creation_n`, `zo_flux_declench_pct`, `zo_flux_declench_n`. Le pourcentage est orienté dans le sens du trade : 50 = neutre, > 50 = flux dans le sens, < 50 = contre. Vide pour les anciens ordres et pour les autres trades.
+- **Pastille « 🎯 AUTO ZONE »** (violet) sur les ordres programmés par le bot : ordres programmés, positions ouvertes (onglet Trading manuel et cartes de trades ouverts), historique. Elle remplace « ✋ MANUEL » qui s'affichait à tort sur ces positions. Le filtre d'origine de l'historique (v4.529) est inchangé.
+- AUCUNE règle de décision ne change. Après ~20 ordres clos avec ces colonnes, on décide d'un filtre de flux (et de hauteur de fenêtre / RR) sur les chiffres.
+- Fichiers : zone_orders.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.538 — Suivi après sortie des STOP LOSS (observation) + oscillation : entrée entre le bord et le milieu de la boîte, stop qui couvre le dépassement
+- **Demande** : « souvent le signal revient alors que le stop a déjà opéré » ; en oscillation, prendre un stop qui couvre l'oscillation avec un objectif fixe, et ne pas entrer pile sur le support / la résistance. Jusqu'ici le suivi après sortie (v4.509) ne couvrait que les stops de rentabilité : aucune mesure sur les vrais stops loss.
+- **1. Observation (aucune règle de décision)** : 3 h après chaque STOP LOSS Scalp ou ordre sur zone (y compris les stops déjà passés, dans la limite des 400 derniers trades et de l'historique de bougies 5 min disponible), le bot note sur 60 min et 3 h : minutes avant le retour au prix d'entrée, minutes avant l'objectif, le stop qui aurait survécu jusqu'à l'objectif (pire excursion avant l'objectif), et le résultat si le stop avait été ×1,5 ou ×2 (même taille, même objectif, même bougie : stop d'abord). Stocké sous `post_stop` dans le trade (n'altère pas le suivi des stops de rentabilité).
+- **Affichage** : bloc « STOP LOSS DU SCALP : QUE FAIT LE PRIX APRÈS LA SORTIE ? » dans la carte Scalp et bloc équivalent dans la carte des ordres sur zone : retours à l'entrée / à l'objectif, stop médian survivant, $ bruts réel vs stop ×1,5 / ×2. CSV : 10 colonnes `stop_h1_*` et `stop_h3_*` en fin de ligne. Sous 20 stops mesurés, ne pas conclure.
+- **2. Mode oscillation** (même mode paper / live que le Scalp) : (a) pas d'entrée à moins de `SCALP_OSC_EDGE_MIN_PCT` (15) % du bord de la boîte : la zone d'entrée devient 15 à 35 % du bord (≈ « vers 30 % ») au lieu de 0 à 35 % ; (b) le stop dépasse le bord d'au moins `SCALP_OSC_SL_OVERSHOOT_AMP_PCT` (25) % de la hauteur de la boîte (avant : une demi-ATR 5 min), toujours plafonné par `SCALP_OSC_SL_MAX_PCT` (0,8 %). Objectif et durée inchangés. Les deux réglages à 0 rétablissent l'ancien comportement. Exemple de test : boîte de 1 %, entrée à 30 % → stop 0,55 % (avant 0,37 %), objectif 0,50 %. Un stop plus large à objectif égal exige un taux de réussite plus élevé : à juger sur les premiers trades « osc ».
+- La reconnaissance de l'élargissement de l'oscillation (passage en suiveur) n'est PAS faite : on attend les mesures.
+- Fichiers : scalp_crypto.py, zone_orders.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.539 — Suivi après sortie étendu aux trades Swing Support (stops loss et fermetures à la main en perte), fenêtres jusqu'à 48 h (observation seule)
+- **Constat** (36 trades Swing Support live) : 17 sorties au suiveur +5,54 $, 14 fermetures à la main −4,24 $ (2 gagnants), 5 stops à 2,5 % −6,23 $. Les gagnants au plus bas connu (12) sont descendus jusqu'à −1,67 % avant de gagner : un stop de 1 % les aurait coupés, 2 % non. Mais le fichier ne dit pas si le prix est revenu APRÈS les stops et les fermetures à la main : aucune mesure sur le Swing.
+- **Mesure** : pour chaque trade `swing_support` fermé par STOP LOSS, ou par « MANUEL » avec un résultat négatif (jamais une fermeture à la main en gain), 48 h après la sortie le bot note sur 60 min, 3 h, 24 h et 48 h : minutes avant le retour au prix d'entrée / à l'objectif, le stop qui aurait survécu jusqu'à l'objectif, et le résultat « et si » : stop ×1,5 et ×2 pour un stop loss ; stop d'origine gardé (×1) et ×1,5 pour une fermeture à la main. Même bougie : stop d'abord. Les trades déjà passés sont mesurés aussi (400 derniers, dans la limite des bougies 5 min disponibles ; un échec est réessayé 3 fois puis abandonné).
+- **Ce que ça écrit** : uniquement une note `post_stop` ajoutée au trade fermé (comme le suivi des stops de rentabilité). Aucune position, aucun ordre, aucun stop n'est touché ; le trade #635 n'est pas concerné (sortie au suiveur).
+- **Affichage** : dans l'historique manuel, un bloc par catégorie (« Swing Support — stops loss », « Swing Support — fermés à la main en perte »). Les blocs Scalp / ordres sur zone gardent leurs fenêtres 60 min et 3 h. CSV : 24 colonnes `stop_h1_*`, `stop_h3_*`, `stop_h24_*`, `stop_h48_*` (6 par fenêtre : retour entrée, retour objectif, stop survivant, résultats ×1 / ×1,5 / ×2) ; ATTENTION : la v4.538 avait 10 colonnes `stop_*`, la disposition change.
+- AUCUNE règle de décision ne change. Au-dessous de 20 trades mesurés, ne pas conclure.
+- Fichiers : scalp_crypto.py, manual_trading.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.540 — Observation : tendance Daily / H4 de chaque trade Scalp, et positions de sens contraire sur actifs corrélés (aucune règle ne change)
+- **Demandes** : (1) « vérifier si les chiffres ne vont pas en faveur d'un blocage de tous les Scalp posés contre la tendance Daily » ; (2) « pourquoi des trades de sens contraire sur des actifs corrélés ? ». Le CSV du Scalp ne contenait ni Daily ni H4 : sur 50 trades, 10 seulement avaient un Daily reconstituable (9 neutres, 1 contre) → test impossible.
+- **Tendance à l'ouverture** : chaque nouveau trade Scalp note la tendance Daily et H4 de son actif (même calcul que l'H1 : bougies clôturées + prix actuel). Aucun effet sur les décisions.
+- **Positions contraires** : à l'ouverture d'un trade Scalp, et au déclenchement d'un ordre sur zone, le bot liste les positions ouvertes de sens contraire sur d'autres actifs (même mode paper / live) avec la corrélation de leurs rendements 5 min sur 2 h (seuil « corrélé » : 0,6). Jamais bloquant.
+- **CSV** (fin de ligne, après les `stop_*`) : `tend_daily`, `tend_h4`, `daily_vs_sens` (avec / contre / neutre selon le sens du trade), `contra_n_corr60` (nombre de positions contraires avec corrélation ≥ 0,6), `contra_detail` (« actif sens corrélation »). Vide pour les trades déjà passés.
+- **Suite** : après ~100 trades Scalp avec ces colonnes, comparer par type de trade « contre le Daily » / « avec » / « neutre », et « avec / sans position contraire corrélée ». Aucun blocage avant.
+- Fichiers : scalp_crypto.py, zone_orders.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.541 — (REMPLACÉE par la v4.542) Pause « marché calme » sur seuil d'ATR 15 min
+- **Demande** : « Ajoute une pause sur le manque de mouvement qui entraîne une grosse perte en durée max. Quand il n'y a pas de volatilité, il vaut mieux attendre. »
+- **Constat (539 trades Scalp paper, 19/10 → 01/11)** : les sorties « durée max » coûtent −23,7 $ (110 trades, 24 % gagnants). Sur les 149 trades dont l'ATR 15 min est connu : sous 0,34 %, 19 trades sur 40 finissent en durée max (≈ 50 %) ; entre 0,54 et 0,75 %, 1 sur 37 ; au-dessus de 0,75 %, aucun.
+- **Changement (décision, paper et live)** : nouveau réglage `SCALP_CALM_ATR15_PCT` (défaut **0,30 %**, 0 = pause désactivée). Tant que l'ATR 15 min de l'actif est sous ce seuil, aucune entrée Scalp, quel que soit le mode (rebond, oscillation, continuation, cassure). L'actif est réévalué à chaque analyse (5 min) et reprend tout seul quand la volatilité revient. Refus visible dans le journal : « pause marché calme : ATR 15 min x % < 0,3 % ». Sans données de bougies, on ne bloque pas.
+- **Ordres sur zone (Auto zone)** : inchangés.
+- **Attention** : BTC et ETH ont naturellement un ATR 15 min bas (≈ 0,15–0,25 %) ; ils seront donc souvent en pause. Les durées max y étaient déjà à 44 % et 42 %.
+- **Effet attendu, à ne pas surestimer** : sous 0,30 %, 28 trades, 13 en durée max, net −2,4 $ (n faible). La pause ne règle qu'une partie des −23,7 $ de durée max ; le reste vient de trades à volatilité normale qui n'avancent pas.
+- **À vérifier** : nombre de refus « pause marché calme », puis net des trades suivants vs avant. Retour arrière : `SCALP_CALM_ATR15_PCT` = 0 dans les réglages Scalp.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.542 — Pause « marché calme » lue sur les bougies 1 min (remplace le seuil d'ATR 15 min de la v4.541)
+- **Demande** : annuler le seuil d'ATR 15 min (en retard : il bloque le début d'un mouvement) et le remplacer par une lecture plus fine des bougies 1 min, avec leur comportement sur 5 min et l'amplitude des mouvements.
+- **Mesure** (cache de bougies 1 min, 35 dernières) : amplitude des 5 dernières minutes ; bougie 1 min « habituelle » = médiane des 30 précédentes ; accélération = amplitude moyenne des 2 dernières bougies / habituelle ; mouvement net sur 5 min dans le sens du trade et son efficacité (net / chemin parcouru).
+- **Règle** (décision, paper et live, tous les modes) : le bot entre si AU MOINS UNE condition est vraie, sinon pause réévaluée à chaque analyse (5 min) :
+  1. amplitude 5 min ≥ `SCALP_CALM_AMP5_PCT` (0,20 %) ;
+  2. accélération ≥ `SCALP_CALM_ACC` (×1,8 l'habituel, avec un plancher de 0,04 %) = début de mouvement ;
+  3. déplacement net dans le sens du trade ≥ `SCALP_CALM_DIR_PCT` (0,10 %) avec efficacité ≥ `SCALP_CALM_EFF` (0,6).
+  Moins de 35 bougies 1 min : pas de blocage. `SCALP_CALM_ON` = 0 désactive la pause.
+- **Seuils PROVISOIRES** : je n'ai pas de bougies 1 min historiques pour les caler (les anciens trades n'ont pas ces mesures). Ils sont une traduction de l'ancien seuil (ATR 15 min 0,30 % ≈ amplitude 5 min 0,20 %) complétée par les deux exceptions « début de mouvement ».
+- **Journal** : « pause marché calme : sur 5 min l'actif a bougé de x % seulement … ».
+- **CSV** : `calm_amp5_pct`, `calm_acc`, `calm_dir_pct`, `calm_eff` pour chaque nouveau trade Scalp (valeurs à l'entrée) → après ~100 trades, on recalera les seuils sur les résultats réels.
+- **Ordres Auto zone** : inchangés.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.543 — (DÉSACTIVÉE par défaut en v4.544) Marché dispersé : rebonds et cassures suspendus
+- **Demande** : « une règle immédiate qui évite la majeure partie des départs à contre-sens, en couvrant les dents de scie et en respectant les tendances ».
+- **Recherche d'une règle d'entrée** (539 trades Scalp paper, 19/10 → 01/11) : aucun filtre ne sépare nettement les départs à contre-sens (≈ 31 % de stops loss quel que soit le flux, le H1 ou le 15 min). Seul le **régime** ressort : dispersé = −9,9 $ sur 113 trades (33 % de gagnants), dont rebond dispersé −9,2 $ sur 60 trades (32 % de gagnants) contre rebond corrélé +3,8 $ sur 204 (53 %). La continuation n'y change pas (−0,5 $ en dispersé, −1,0 $ en corrélé). H1 contre : 14 trades, 0 gagnant au trailing TP, −2,3 $ (trop peu pour une règle).
+- **Changement (décision, paper et live)** : si le régime du panier est « dispersé », le bot refuse les rebonds et les cassures. Oscillation et continuation sont inchangées. Régime inconnu : pas de blocage. Réglage `SCALP_DISP_BLOCK_ON` (1 = actif, 0 = désactivé). Journal : « marché dispersé (corrélation x) : les rebonds y perdent… ».
+- **Effet attendu** : ≈ 71 trades évités sur 539 (rebonds et cassures dispersés), ≈ +9,4 $ sur la période. Sur un échantillon d'une seule période : à surveiller, pas à tenir pour acquis.
+- Le **verrou de rentabilité** n'est pas modifié (sorties au seuil : protégé 21 / coûté 17, équilibre).
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.544 — Verrou de rentabilité réglable par mode ; blocage « dispersé » désactivé
+- **Demandes** : (1) ajuster le verrou de rentabilité (il coupe autant de gains qu'il évite de pertes) ; (2) « je ne souhaite pas empêcher les rebonds et les cassures ».
+- **Constat verrou** (39 sorties au seuil de rentabilité suivies, 19/10 → 01/11) : protégé 21 (≈ 6,0 $ de perte évitée) contre coûté 17 (≈ 5,9 $ de gain manqué) ; continuation : 15 protégés (3,6 $) / 12 coûtés (4,0 $). Exemple #827 AVAX : verrou armé à +0,25 %, repli, sortie à ~0 $ au bout de 3 min alors que l'objectif était à 0,6 %.
+- **Changement (décision, paper et live)** : l'armement du verrou (gain qui remonte le stop à +0,10 %) devient réglable par mode : `SCALP_BE_ARM_CONT_PCT` (continuation, **0,40 %** au lieu de 0,25 %, avec le minimum existant de la moitié du stop), `SCALP_BE_ARM_REB_PCT` (rebond) et `SCALP_BE_ARM_CASS_PCT` (cassure). **0 = valeur générale** `SCALP_BE_ARM_PCT` : rebond et cassure sont donc inchangés. Le niveau de verrouillage (+0,10 %) ne change pas. L'oscillation garde la valeur générale.
+- **Marché dispersé (v4.543)** : le blocage des rebonds et cassures est **désactivé par défaut** (`SCALP_DISP_BLOCK_ON` = 0). Le code reste disponible mais rebonds et cassures ne sont plus empêchés.
+- **À vérifier** : sorties « STOP SEUIL RENTABILITE » de la continuation (nombre, `post_sortie_verdict` protégé / coûté) et trades de continuation qui atteignent le trailing TP, avant / après la v4.544.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.545 — Rebond conditionné à l'environnement en marché dispersé (au lieu d'être bloqué)
+- **Demande** : éviter les pertes des rebonds en marché dispersé SANS bloquer les rebonds (« chaque dent de scie est un rebond »), en les conditionnant à l'environnement ; les cassures, il faut les confirmer plutôt que les bloquer.
+- **Constat** (rebonds en marché dispersé, 60 trades, −9,2 $, 19/10 → 01/11) :
+  - H1 déjà orienté dans le sens du trade : 24 trades, 12 % de gagnants, −8,3 $ (dont 16 shorts : 6 %, −7,4 $) ;
+  - H1 neutre (la dent de scie) : 36 trades, 44 % de gagnants, 42 % de trailing TP, −0,9 $ ;
+  - en marché corrélé, le rebond avec H1 orienté gagne (55 %, +1,6 $) : la différence est propre au marché dispersé.
+- **Changement (décision, paper et live)** : en marché dispersé, un rebond dont le H1 est déjà orienté dans le sens du trade est refusé (« en dispersé on ne prend le rebond que sur H1 neutre »). Rebonds sur H1 neutre, rebonds en marché corrélé, oscillation détectée, continuation et cassures : inchangés. Réglage `SCALP_DISP_REB_H1_ON` (1 = actif, 0 = désactivé). `SCALP_DISP_BLOCK_ON` (blocage complet) reste à 0.
+- **Effet attendu** : ≈ 24 trades évités sur 539, ≈ +8 $ sur la période (une seule période : à surveiller).
+- **Cassures (non modifiées, constat)** : 88 trades, −11,6 $ ; cassure avec tendance 15 min déjà dans le sens (47 trades) : 28 % gagnants, −10,6 $ ; 15 min neutre (36 trades) : 44 %, −2,6 $. Les cassures qui échouent sont surtout celles prises après le mouvement. Piste : confirmer par un retest (réglage existant `SCALP_RETEST_ON`, désactivé) — non testable faute de données.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.546 — Tous les actifs suivis dans l'univers du Scalp
+- **Demande** : « il faut tous les cryptos dans l'univers ». Constat : TAO était « hors de l'univers du Scalp » (le Scalp ne gardait que les 15 actifs les plus échangés parmi les actifs suivis ; liste recalculée toutes les 30 min), donc aucun signal n'était évalué dessus.
+- **Changement (décision, paper et live)** : `SCALP_TOP_N` = **0** signifie « tous les actifs suivis » (classés par volume ; PAXG et les actifs xyz restent exclus comme avant). Valeur par défaut : 0. Toute valeur > 0 garde l'ancien comportement (les N plus échangés). Plage du réglage : 0 à 100.
+- **À faire si la valeur est déjà enregistrée dans tes réglages** : mets « Nb d'actifs analysés » à 0 dans les réglages Scalp ; la liste se met à jour au plus tard 30 min après.
+- **Points d'attention** : environ le double d'actifs analysés (≈ 30 au lieu de 15) = plus d'appels de bougies ; les actifs moins liquides ont des spreads plus larges (relevé du 01/11 : EIGEN 0,106 %, SUSHI 0,082 %, JUP 0,054 %, contre 0,001 % pour BTC / ETH / SOL), ce qui pèse sur des objectifs de 0,3 à 0,6 %. À surveiller dans les résultats par actif.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.547 — Mouvement 1 min enclenché : réponse à l'ambiguïté du H1 (rebonds et cassures)
+- **Demande** : « le H1 n'est pas assez pertinent pour le Scalp ; évaluer le mouvement sur les bougies 1 min pour savoir si le mouvement est enclenché » ; « applique le point 2 aussi, il faut donner une réponse à l'ambiguïté du H1 ».
+- **Constat** (539 trades Scalp paper) : tendance H1 dans le sens du trade 45 % de gagnants (247 trades, −0,038 $ / trade), H1 neutre 45 % (278, −0,044 $), H1 contre 14 % (14 trades, −0,167 $) : le H1 ne sépare pas les gagnants des perdants. Auparavant, H1 neutre ET 15 min neutre = « ni dans le sens ni contre » → le rebond passait par les sécurités de contre-tendance, la cassure était refusée.
+- **Mesure (nouveau)** : sur les 5 dernières bougies 1 min (35 bougies en cache) : déplacement net (% du prix), efficacité (net / chemin parcouru), accélération des 2 dernières bougies vs l'habituelle, sens de la dernière bougie. Seuils = ceux de la pause calme (`SCALP_CALM_DIR_PCT` 0,10 %, `SCALP_CALM_EFF` 0,6, `SCALP_CALM_ACC` 1,8). États pour un sens de trade : **enclenché** (net ≥ 0,10 %, efficacité ≥ 0,6, dernière bougie dans le sens), **naissant** (net ≥ 0,05 % avec efficacité ou accélération, dernière bougie dans le sens), **contraire** (net ≤ −0,05 %), **absent**.
+- **Affichage** : le verdict de chaque actif se termine par « mouvement 1 min : enclenché haussier (+0,18 % / 5 min, efficacité 0,8) » (observation, pour tous les actifs analysés).
+- **Règle (décision, paper et live ; `SCALP_MOVE1M_ON` = 1, 0 = comportement d'avant)** :
+  - **Rebond** : il faut un mouvement 1 min enclenché ou naissant dans son sens, quelle que soit la tendance. H1 / 15 min dans le sens ou neutres : accepté si le mouvement est là, refusé sinon (le H1 ne suffit plus). H1 contraire : mouvement exigé EN PLUS des sécurités de contre-tendance habituelles (flux, zone testée 2 fois, BTC, note).
+  - **Cassure** : inchangée si la tendance est dans le sens (acceptée) ou contraire (toujours refusée) ; si H1 ET 15 min sont neutres, elle est prise seulement si le mouvement est « enclenché » (avant : refusée).
+  - Moins de 35 bougies 1 min : comportement d'avant. Continuation, oscillation, règle « dispersé + H1 orienté » (v4.545), pause calme : inchangées.
+- **Seuils PROVISOIRES** (pas d'historique 1 min pour les caler) : à recaler sur les trades à partir de la v4.547. Colonnes CSV : `mvt1m_etat`, `mvt1m_net_pct`, `mvt1m_eff` (+ `calm_*` depuis la v4.542).
+- **Attention** : ce changement réduit le nombre de rebonds pris tant que le mouvement n'est pas enclenché ; nombre de refus « mouvement 1 min … » à surveiller.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.548 — Vétos BTC lus sur la même échelle que la décision (1 min)
+- **Question** : les vétos qui obligent les cryptos corrélées à respecter la tendance BTC existent-ils encore, et sur quelle échelle ? **Constat** : oui, ils existaient tous sur la variation de BTC sur 1 h (4 bougies 15 min) : short refusé si BTC > +0,10 % / 1 h, continuation / tendance soutenue refusées si BTC ≤ −0,5 % / 1 h (long) ou > +0,10 % / 1 h (short), contre-tendance refusée si BTC ≥ 0,2 % contre / 1 h. Une décision prise sur des bougies 1 min / 5 min pouvait donc être bloquée par une tendance BTC d'une heure (ex. SOL : « rebond short refusé : BTC en hausse +0,12 % / 1 h »).
+- **Changement (décision, paper et live ; `SCALP_BTC_SCALE1M_ON` = 1, 0 = ancien calcul sur 1 h)** : les vétos BTC se lisent sur les 5 dernières bougies 1 min de BTC, avec les mêmes seuils que le mouvement 1 min des actifs (`SCALP_CALM_DIR_PCT` 0,10 %, `SCALP_CALM_EFF` 0,6).
+  - **Veto dur** : BTC « enclenché » contre le trade (net ≥ 0,10 % dans le sens opposé, efficacité ≥ 0,6) → short / long refusé (rebond, continuation, tendance soutenue) ; contre-tendance refusée.
+  - **Veto doux** : BTC « naissant » contre (≥ 0,05 %) → shorts « prudents » comme avant (rebond sur zone testée 2 fois, taille réduite, flux vendeur ≥ 55 % exigé dans _take) ; les autres types de short passent ; contre-tendance refusée.
+  - BTC plat ou dans le sens sur 1 min : plus aucun veto, même si BTC est haussier sur 1 h.
+  - Pas de bougies 1 min BTC : ancien calcul 1 h.
+- **Non modifié** : la **note** (±8 / −15 points selon BTC sur 1 h), qui peut encore faire passer un trade sous le seuil de note ; le filtre « short_btc_soft_max » reste pour l'ancienne échelle.
+- **À surveiller** : nombre de refus « BTC … sur 1 min » dans le journal et trades de corrélation prise contre BTC.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.549 — Même base de temps entre la décision et ses vétos / sa note : le H1 n'est plus utilisé au Scalp
+- **Principe validé** : un trade décidé sur 1 min / 5 min se valide avec des vétos et une note à la même échelle (1 min, 5 min, 15 min), pas avec le H1 (facteur 60). Au Scalp, H1 dans le sens = 45 % de gagnants, H1 neutre = 45 % (539 trades).
+- **Changements (décision, paper et live ; actifs si `SCALP_MOVE1M_ON` = 1, sinon ancien comportement H1)** :
+  1. **Continuation / tendance soutenue** : le veto « H1 contraire » est remplacé par un veto « mouvement 1 min contraire » (le prix va franchement contre le trade sur 5 min : net ≤ −0,05 % dans le sens du trade). S'applique aux suiveurs.
+  2. **Note** : les points du H1 (+12 dans le sens, −15 / −25 contre, −8 pour un short contre H1 haussier) sont remplacés par ceux du mouvement 1 min (enclenché +12, naissant +6, contraire −15, cassure −25) ; les points BTC (+8 / −15) se lisent sur BTC 1 min (même échelle que les vétos de la v4.548).
+  3. **Rebond / cassure** : la tendance qui décide « dans le sens / ambigu / contraire » est maintenant celle de 15 min (le H1 n'est plus consulté dans `move_gate`) ; 15 min contraire → sécurités de contre-tendance habituelles en plus du mouvement 1 min.
+- **Non modifié (à savoir)** : (a) la règle v4.545 « marché dispersé + H1 déjà orienté → pas de rebond » (basée sur les données, 24 trades, 12 % de gagnants) ; (b) la zone H1 (support / résistance) et la pente 1 h de certains sous-modes de continuation ; (c) le H1 reste enregistré (CSV `tend_h1`, `tend_15m`) comme information. Pas de coupe-circuit BTC 1 h (décision : il bloquerait une base rapide par une base lente).
+- **À surveiller** : nombre de refus « mouvement 1 min contraire » et de continuations prises quand le H1 est contraire (colonne `tend_h1`).
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.550 — Veto H1 rétabli pour la continuation (correction de la v4.549) + mouvement 1 min enregistré pour la continuation
+- **Constat (nuit du 01/11 23:50 au 02/11 08:35, 44 trades Scalp paper, net −0,54 $)** : 7 continuations LONG prises contre un H1 baissier (veto H1 remplacé par le veto 1 min en v4.549) : 0 gagnant, −1,14 $ (2 stop loss, 5 durée max), pendant que le panier baissait de 0,8 à 1,4 % sur 2 h. Avant la v4.549, le veto H1 existait suite au constat du 30/10 : 14 longs de continuation contre un H1 baissier = 2 gagnants, −2,34 $.
+- **Erreur de la v4.549** : la continuation se décide sur 2 à 3 heures de tendance (mouvement 2 h, tendance 3 h sur bougies 5 min) ; le H1 est donc sa base de temps naturelle. Le principe « même base de temps » s'applique au rebond (décidé sur le 5 min / 1 min), pas à la continuation.
+- **Changement (décision, paper et live)** : continuation et tendance soutenue refusées quand le H1 est contraire (`SCALP_CONT_H1_BLOCK` = 1, comme avant la v4.549), EN PLUS du veto « mouvement 1 min contraire » de la v4.549. Rebonds, cassures, note (points du mouvement 1 min), vétos BTC 1 min : inchangés.
+- **Observation** : le mouvement 1 min (`mvt1m_etat`, `mvt1m_net_pct`, `mvt1m_eff`) est maintenant enregistré aussi pour les continuations et les tendances soutenues (absent cette nuit).
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.551 — Ne pas courir après le mouvement du panier (tous les modes)
+- **Demande** : validée par l'utilisateur après l'analyse de la nuit 01-02/11 (58 trades, −2,52 $).
+- **Constat** (267 trades Scalp paper dont la variation du panier sur 2 h est connue) : quand le panier d'actifs avait déjà bougé d'au moins 0,3 % dans le sens du trade, 125 trades, −7,86 $ (−0,063 $ / trade) ; les 142 autres : +0,20 $. Échantillons distincts concordants : 209 trades du 19/10 au 01/11 (104 trades, −6,75 $) et nuit du 01-02/11 (21 trades, −1,11 $). Sorties des trades « panier déjà parti » : seuil de rentabilité 33 % (13 % pour les autres), stop loss 34 % (22 %), trailing TP 22 % (36 %) ; 41 des 59 sorties au seuil de rentabilité viennent de ce groupe.
+- **Changement (décision, paper et live)** : tous les modes (rebond, cassure, continuation, tendance soutenue, oscillation), refus d'entrée si `panier_2h` dans le sens du trade ≥ `SCALP_BASKET_CHASE_PCT` (0,30 %). Interrupteur `SCALP_BASKET_CHASE_ON` (1 = actif, 0 = désactivé). Panier inconnu : pas de blocage. Journal : « le panier a déjà bougé de x % en 2 h dans le sens du trade… ».
+- **Effet attendu** : environ la moitié des trades en moins (signaux déjà en fin de mouvement du groupe) ; les durées max ne sont pas concernées (elles se concentrent hors de ce groupe : 27 % contre 11 %).
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.552 — Suivi après sortie des SCALP DUREE MAX (observation seule)
+- **Demande** : savoir si Scalp sort trop tôt (stop / durée) ou a raison de sortir. Le suivi existait pour les STOP LOSS (v4.538) ; il manquait la durée max (121 trades, −25,3 $, pic moyen 0,26 %).
+- **Changement (observation seule, aucune règle de décision)** : les sorties « SCALP DUREE MAX » de Scalp reçoivent le même suivi que les stops : prix 1 h et 3 h après la sortie (retour à l'entrée, retour à l'objectif, résultat avec stop ×1,5 / ×2). Note `post_stop.kind = "durée"` ; ces trades sont comptés à part (`duree_post`) pour ne pas mélanger avec la carte des stops loss.
+- **CSV** : mêmes colonnes `stop_h1_*`, `stop_h3_*` (…) ; la colonne `motif` distingue STOP LOSS et SCALP DUREE MAX. Les colonnes se remplissent 3 h après la sortie.
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md (api.py inchangé).
+
+## v4.553 — Règle « panier déjà bougé » : exemptée quand la tendance est claire
+- **Demande** : l'utilisateur veut que les restrictions donnent la priorité à la tendance (baisse de 16 h du 01-02/11).
+- **Constat** (276 trades Scalp, panier connu) : panier déjà bougé ≥ 0,3 % dans le sens du trade, H1 pas dans le sens : 42 trades, −5,35 $ ; H1 dans le sens et panier directionnel (ER 4 h ≥ 0,10, médiane de l'échantillon) : 54 trades, 46 % gagnants, +0,59 $ ; meilleur profil : H1 dans le sens et panier pas encore bougé : 84 trades, +4,82 $. Seuil 0,10 tiré de la médiane : à valider.
+- **Changement (décision, paper et live)** : la règle v4.551 ne refuse plus si H1 est dans le sens du trade ET efficacité du panier sur 4 h ≥ `SCALP_CHASE_TREND_ER` (0,10). Ces trades portent `chase_exempt` dans le signal ; identifiables dans le CSV par `panier_2h_pct` ≥ 0,3 dans le sens du trade. `SCALP_CHASE_TREND_EXEMPT_ON` = 0 revient à la v4.551.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.554 — Verrou du pic (tous les modes) + suiveur Forex plus large
+- **Demande** : (1) bloquer 80 % du gain maximal dès que le trailing atteint 1 %, dans tous les modes ; (3) suiveur Forex plus large sur les trades qui marchent.
+- **Constat** (605 trades Scalp) : 57 trades à pic ≥ 1 % ; 24 sortent sous 80 % de leur pic (sortie moyenne 1,05 % pour un pic moyen 1,33 %) ; verrou 80 % à partir de 1 % : +1,3 $ environ. Un verrou de 80 % dès 0,5 % est écarté (le recul de 20 % = bruit). Forex (200 trades) : trailing + stop dynamique = gains de 0,12 à 0,22 % ; suiveur à 40 % du pic trop serré. Effet du suiveur large NON mesuré (réglage demandé).
+- **Changement (décision, paper seulement)** : `PEAK_LOCK_ON` 1, `PEAK_LOCK_ARM_PCT` 1,0, `PEAK_LOCK_FRACTION` 0,8, `PEAK_LOCK_LIVE` 0. Dès que le pic atteint 1 %, le stop garantit 80 % du pic (ne fait que monter / descendre). Sortie « VERROU DU PIC ». Modes couverts : Scalp, Auto zone, Swing Support, trades manuels paper (manual_trading) ; Forex, Accumulation, Spot-Accum (bot_engine). NON couverts : Swing FX, Trend following, Funding (blocs de sortie à part). Live inchangé tant que `PEAK_LOCK_LIVE` = 0.
+- **Forex** : `FOREX_DSL_WIDE_FROM_PCT` 0,30 et `FOREX_DSL_TRAIL_FRACTION_WIDE` 0,60 : à partir d'un pic de 0,30 %, la distance du suiveur passe de 40 % à 60 % du pic (le verrou du pic reprend la main à 1 %).
+- Fichiers : bot_engine.py, manual_trading.py, api.py, index.html, index_src.html, README.md.
+
+## v4.555 — Live = image du paper (verrou du pic)
+- **Demande** : construire le live en image du paper pour que le passage se fasse sans réglages supplémentaires à retenir.
+- **Changement** : `PEAK_LOCK_LIVE` supprimé. Le verrou du pic (v4.554) s'applique de la même façon en paper et en live, avec les mêmes réglages `PEAK_LOCK_ON` / `PEAK_LOCK_ARM_PCT` / `PEAK_LOCK_FRACTION`. Exclus (décisions de l'utilisateur) : trades manuels libres (`free`) et trades importés (`hl_import`), qui gardent leurs propres stops. Le passage paper → live reste l'interrupteur de chaque mode (Scalp, Auto zone `ZONEORD_LIVE`, Trend following `TRENDF_LIVE_ON`, Funding) ; les règles de décision sont les mêmes dans les deux.
+- Fichiers : bot_engine.py, manual_trading.py, api.py, index.html, index_src.html, README.md.
+
+## v4.556 — Trou de données xyz:DXY / xyz:KRW (diagnostic + essai sur fenêtre courte)
+- **Constat** (carte du 03/11) : Swing FX « historique 1d insuffisant (0 bougies) » pour xyz:DXY et xyz:KRW ; niveaux 5 min « pas encore chargés » (EMA200 de repli) ; EUR et JPY normaux. Aucun mapping de nom particulier dans le code. La cause (marché récent ? réponse vide de l'API ?) n'est pas établie : le serveur d'analyse ne peut pas joindre Hyperliquid.
+- **Changement (diagnostic, aucune règle de décision)** : quand Hyperliquid renvoie une réponse vide pour > 40 bougies, nouvel essai sur 40 bougies seulement (marché récent : la fenêtre longue démarre avant la mise en service) ; une ligne de log `[MTF] … réponse Hyperliquid vide …` ; le diagnostic précise la cause (« réponse Hyperliquid vide » ou « première bougie le jj/mm/aaaa (marché récent ?) »). Swing FX exige toujours 60 bougies Daily : si le marché a moins de 60 jours, le diagnostic le dira.
+- Fichiers : bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.557 — Verrou du pic propre au Scalp (80 % dès 0,5 %)
+- **Demande** : sur Scalp, armer le verrou plus tôt en gardant 80 % du gain garanti (12 sorties « seuil de rentabilité » cette nuit : pic moyen 0,52 %, sortie moyenne +0,07 %).
+- **Constat** : suppression du seuil de rentabilité écartée (53 sorties suivies : −2,02 $ sans lui). Verrou 80 % dès 0,5 % : +17,3 $ au maximum sur 637 trades, plafond très optimiste (recul de 20 % sur 0,5 % = 0,1 %, du bruit pour le Scalp) ; effet réel inconnu.
+- **Changement (réglages, aucune règle modifiée par défaut)** : `SCALP_PEAK_LOCK_ARM_PCT` et `SCALP_PEAK_LOCK_FRACTION` (0 = mêmes réglages que le verrou général : 1 % / 80 %). Ils ne s'appliquent qu'aux trades Scalp ; Auto zone, Swing Support, Forex gardent le réglage général. À régler : 0,5 et 0,8.
+- Fichiers : bot_engine.py, manual_trading.py, api.py, index.html, index_src.html, README.md.
+
+## v4.558 — Swing FX : déclencheur « rejet confirmé sur bougies 1 min » dans la zone Daily
+- **Demande** : exploiter les rebonds sur zone avec les contraintes existantes (Daily/H4 alignés), les bougies 1 min donnant le moment d'entrée. Cas PAXG du 03/11 : Daily et H4 baissiers, prix dans la résistance Daily 3960–4021 (7 contacts), aucun signal H4 récent ; même avec un signal, le stop au-delà de toute la zone (4021 + marge) donnait un gain/risque ≈ 1,2 < 2,0 → refus.
+- **Changement (décision, paper)** : si aucune figure H4 n'est présente, second déclencheur : rejet confirmé sur les 15 dernières bougies 1 clôturées (`mtf_analysis.rejection_1m`) : la bougie qui va le plus loin dans la zone a une longue mèche côté zone (≥ 50 % de sa hauteur, hauteur ≥ 0,8 × la hauteur habituelle) ET la dernière bougie clôture sous son bas (short) / au-dessus de son haut (long). Âge ≤ 300 s. Le stop se place au-delà du REJET (extrême + 0,15 ATR Daily), pas au-delà de toute la zone ; objectif inchangé (zone opposée). Tous les filtres restent : tendance Daily, prix dans la zone, flux, stop min/max (0,25–2 %), gain/risque min 2,0 brut et 1,2 net de frais, spread. Réglages : `FXSWING_1M_ON` (1), `FXSWING_1M_MAX_AGE_SEC` (300), `FXSWING_1M_BARS` (15). `FXSWING_1M_ON` = 0 revient à la v4.557.
+- Exemple de test (PAXG, résistance 3960–4021, rejet à 3972, prix 3962) : stop 3979,5 (0,44 %), gain/risque 3,9. Cassures : non traitées dans cette version (étape suivante).
+- Fichiers : mtf_analysis.py, bot_engine.py, api.py, index.html, index_src.html, README.md. Aucune validation sur historique possible (pas de bougies 1 min) : à juger en paper.
+
+## v4.559 — Scalp : veto H4 (continuation et cassure)
+- **Demande** : les entrées Scalp contredisent la tendance et perdent par groupes. Constat (111 trades paper avec H4 connu, 01/11 → 03/11) : contre H4 = 25 trades, 20 % de gagnants, −3,74 $ ; H4 dans le sens = 71 trades, 39 %, −1,13 $ ; H4 neutre = 15 trades, −0,94 $. Contre le Daily : 4 trades seulement (Daily presque toujours neutre) → pas de conclusion. Groupes d'entrées (< 90 s) de 2 et 3 : −3,13 $ et −1,43 $ (non traités ici).
+- **Changement (décision, paper et live)** : `SCALP_H4_VETO_ON` (1). Une continuation ou une cassure n'est pas ouverte contre un H4 clair de l'actif (long en H4 baissier, short en H4 haussier), sauf si le Daily est dans le sens du trade. Rebond exempté (contre-tendance par nature). H4 neutre ou inconnu : pas de blocage. Ne ferme aucun trade ouvert. Refus affiché dans le journal : « H4 … à contre-sens du trade ». `SCALP_H4_VETO_ON` = 0 revient à la v4.558.
+- Non mesuré par mode : les 25 trades contre H4 ne sont pas séparés rebond / cassure / continuation. À juger sur ~60 trades.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.560 — Scalp : sortie « sans progrès »
+- **Demande** : s'occuper des pertes que le veto H4 ne voit pas. Constat (650 trades paper, veto H4 retiré) : brut +8 $, frais 39 $ ; trailing/TP +81 $ ; stop loss 200 trades −85 $ dont 93 jamais partis du bon côté (pic < 0,1 %, −38,6 $) et 56 restés > 10 min dans le mauvais sens (−25 $) ; durée max 130 trades −26 $ dont 52 à pic < 0,2 % (−15,8 $).
+- **Changement (décision, paper et live)** : `SCALP_NOPROG_ON` (1), `SCALP_NOPROG_MIN` (15), `SCALP_NOPROG_PEAK_PCT` (0,10). Un trade Scalp ouvert depuis ≥ 15 min dont le gain maximal est resté < 0,10 % (en prix) est fermé. Sortie « SCALP SANS PROGRES » (avant le stop et la durée max). Ne s'applique pas aux trades dont le suiveur est enclenché. `SCALP_NOPROG_ON` = 0 revient à la v4.559.
+- **Risque non mesurable sur l'historique** : les trades sous 0,10 % à 15 min qui seraient devenus gagnants sont coupés aussi. Mesure : chaque sortie sans progrès est suivie après coup (que fait le prix ensuite ?), bloc « SORTIE SANS PROGRÈS DU SCALP » dans les statistiques Scalp (`noprog_post`, ~1 h de latence).
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.561 — Virgule décimale, pic en % de la marge, Auto zone à 65 %
+- **Demande** : (1) `SCALP_PEAK_LOCK_FRACTION` n'acceptait que « 0.65 » (point), pas « 0,65 » ; (2) confusion entre le pic (en % du prix) et le pnl (en % de la marge) sur les cartes ; (3) l'Auto zone garantissait 50 % du pic seulement (HYPE 0,26 $ pour un pic de 0,53 $ ; ETH 0,15 $).
+- **Changements** : (1) la virgule est acceptée dans les champs de la carte Scalp (écran et serveur) ; (2) cartes de trades ouverts : « pic +2,64 % (prix +0,88 %) » (pic ramené à la marge, prix entre parenthèses) ; ligne Scalp de l'historique idem ; « SL dynamique … dès +0,675 % de prix » ; (3) `ZONEORD_LOCK_FRACTION` par défaut 0,65 (une valeur déjà enregistrée dans les réglages reste inchangée). Aucune règle de décision du Scalp touchée.
+- À poser côté réglages : `SCALP_PEAK_LOCK_FRACTION` 0.65 (décision de l'utilisateur, 18:44).
+- Fichiers : api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.562 — Ordres programmés : pas de numéro de trade avant l'ouverture + onglet « Ordres non exécutés »
+- **Demande** : les ordres programmés annulés ou expirés ne sont pas des trades qui ont tourné : pas de numéro de trade avant l'ouverture effective ; les ranger dans un onglet à part, archivage conservé.
+- **Changements** : (1) un ordre programmé reçoit un repère provisoire négatif (affiché « P3 », « ordre P3 ») qui ne consomme pas la suite des numéros de trades ; le vrai numéro (#1082…) n'est donné qu'au déclenchement (`db.manual_promote`, `ManualTrading._promote`) ; (2) onglet « ORDRES NON EXÉCUTÉS » dans l'historique : ordres annulés, expirés ou en échec, dont les anciens (par statut), retirés des onglets LIVE / PAPER / SCALP ; (3) historique trié par date. Les compteurs annulés / expirés de l'Auto zone sont inchangés. Aucune règle de décision touchée.
+- **Limites** : les ordres déjà programmés avant la mise à jour gardent leur numéro actuel ; les numéros déjà consommés par d'anciens ordres annulés ne sont pas récupérés ; un ordre déclenché puis en échec à l'ouverture a déjà son numéro de trade.
+- Fichiers : db.py, manual_trading.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.563 — Sortie « sans progrès » guidée par les signaux
+- **Demande** : lier la sortie sans progrès au mouvement des signaux (tendance, flux, bougies 1 min, inversion ou pas), sans qu'une inversion ponctuelle sur 1 min contredise une tendance H4 qui porte le trade.
+- **Changement (décision, paper et live)** : à `SCALP_NOPROG_MIN` (15 min), pour un trade au pic < `SCALP_NOPROG_PEAK_PCT` (0,10 %), `SCALP_NOPROG_SMART_ON` (1) lit trois signaux dans le sens / neutre / contre, toutes les minutes, sur le cache (aucun appel réseau) : bougies 1 min (`move_state`), flux 10 min (`SCALP_NOPROG_FLOW_PCT` 55 %), tendance H1 ; le H4 fixe l'exigence. Fermeture si : (a) inversion durable = ≥ 2 signaux contre (3 si le H4 est dans le sens du trade) pendant `SCALP_NOPROG_REV_MIN` (3) contrôles d'affilée ; (b) aucune reprise (ni bougies 1 min ni flux dans le sens) et trade non porté par le H4 : fermeture immédiate ; (c) `SCALP_NOPROG_MAX_MIN` (30) min : fermeture dans tous les cas. Sinon on attend, stop loss en place. Une seule lecture 1 min ne ferme jamais. La procédure s'arrête dès que le pic atteint 0,10 % (gestion habituelle). `SCALP_NOPROG_SMART_ON` = 0 revient à la v4.560 (fermeture à 15 min).
+- La sortie écrit les lectures dans le journal (« bougies 1 min …, flux …, H1 …, H4 … ») et dans le trade (`noprog`). Effet non mesurable sur l'historique (pas de bougies 1 min passées) : à juger en paper avec le bloc de suivi après sortie.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.564 — Limite de requêtes Hyperliquid (429) : univers Scalp
+- **Constat** : « Dernière erreur technique : univers : ClientError 429 » (03/11 19:42 locale). Le classement des actifs par volume est relu toutes les 30 min, mais chaque enregistrement d'un réglage Scalp le forçait aussitôt ; en cas d'échec, le bot remplaçait le bon classement par la liste sans classement. Sans effet sur les trades (liste de repli, réessai 5 min).
+- **Changements** : (1) un enregistrement de réglage ne force la relecture que si `SCALP_TOP_N` a changé ; (2) en cas d'erreur, le dernier classement qui a fonctionné est conservé (réessai dans 5 min). Aucune règle de trading touchée.
+- Si le 429 revient sans enregistrement de réglage : autre source (bougies) à chercher.
+- Fichiers : scalp_crypto.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.565 — Tendance soutenue : même lecture à l'entrée et à la sortie
+- **Constat** (CSV du 03/11, 5 sorties « TRAILING TAKE PROFIT » en moins de 2 min : ETH, SOL, LINK, JUP à 23:05, TIA à 20:30) : stop final = pic − 0,15 % (`SCALP_SUS_END_TRAIL_PCT`) → la tendance soutenue a été déclarée finie par `sus_end` dans la minute suivant l'entrée ; le suiveur serré sort le trade à ≈ 0 brut (−0,06 $ de frais). À l'entrée, `sus_measure` accepte un repli jusqu'à 1,5 ATR 5 min sur 30 min mais ne regarde pas le recul ACTUEL depuis l'extrême récent, que `sus_end` mesure à la sortie.
+- **Changement (décision, paper et live)** : à l'entrée d'une continuation soutenue, contrôle avec la mesure de `sus_end` (nouvelle fonction `sus_back`, recul en ATR 5 min depuis l'extrême des 6 dernières bougies, seuil de fin max(1,2 ; bruit × 1,3)) : refus si la tendance est déjà finie, ou si le recul atteint `SCALP_SUS_ENTRY_END_FRAC` (0,5) du seuil de fin. `SCALP_SUS_ENTRY_END_ON` = 0 revient à la v4.564. Ne touche pas les autres continuations ni les rebonds.
+- Test : même série acceptée sans le contrôle (recul 0,9 ATR), refusée avec (72 % du seuil de fin). Effet sur historique non mesurable (pas de bougies 5 min passées) : à juger en paper (sorties de moins de 3 min, refus « en train de finir » dans le journal).
+- Non fait (observé) : filtre d'amplitude 5 min > 0,5 % (38 trades, −4,67 $ sur 169 mesurés) ; suiveur de fin de tendance armé seulement si pic ≥ 0,25 %.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.566 — Scalp : « cassure de base 1 min » (remplace l'ancienne cassure 5 min)
+- **Demande** : reconstruire la cassure (coupée car elle perdait) avec des critères qui qualifient une vraie cassure, lue sur les bougies 1 min, contexte H1/H4 inchangé.
+- **Changement (décision, paper et live)** : les deux anciens blocs « CASSURE confirmée » 5 min sont remplacés par `base_break` (bougies 1 min fermées). Cinq critères, tous requis : (1) zone H1 testée ≥ `SCALP_BASE_MIN_TOUCHES` (2) fois ; (2) **base** : les `SCALP_BASE_BARS` (6) bougies avant la cassure restent collées au niveau (clôtures à moins de `SCALP_BASE_PRESS_ATR` 0,6 ATR 5 min en dessous) et dans une amplitude ≤ `SCALP_BASE_RANGE_ATR` (1,0 ATR) ; (3) **clôtures** des 2 dernières bougies au-delà du niveau d'au moins `SCALP_BASE_MARGIN_ATR` (0,15 ATR) — une mèche seule ne compte pas ; (4) **volume** des 2 bougies ≥ `SCALP_BASE_VOL_MULT` (1,5) × médiane de la base ; (5) **pas de poursuite** : dernière clôture à ≤ `SCALP_BASE_MAX_EXT_ATR` (0,6 ATR) du niveau. Stop = bord opposé de la base ∓ `SCALP_BASE_SL_PAD_ATR` (0,1 ATR), borné `SCALP_BASE_SL_MIN_PCT` 0,25 % – `SCALP_BASE_SL_MAX_PCT` 1,0 % ; le veto H4 (v4.559), le macro et les autres portes s'appliquent comme avant ; l'ascenseur ne refuse plus une cassure de base.
+- **Arrêt automatique** : si les `SCALP_BASE_KILL_N` (20) dernières cassures de base fermées totalisent ≤ −`SCALP_BASE_KILL_USD` (3 $) net de frais, la cassure de base est refusée pendant `SCALP_BASE_KILL_HOURS` (12 h) après la dernière sortie (motif écrit au journal).
+- `SCALP_BREAKOUT_ON` passe à 1 par défaut (0 = cassure coupée). Une valeur déjà enregistrée dans les réglages reste prioritaire : **vérifier qu'elle est à 1**.
+- CSV : colonnes base_touches, base_barres, base_amplitude_atr, base_marge_atr, base_volume, base_ext_atr, base_stop_pct.
+- Tests : base valide long/short acceptée ; refus mèche seule, pas de base, volume faible, trop loin, zone testée 1 fois, base trop large ; arrêt automatique. **Non testable sur historique** (pas de bougies 1 min passées) : à juger en paper sur 60–80 trades.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.567 — Scalp : taille unique de 30 $ de marge, compound à partir de 500 $
+- **Demande** : même taille pour tous les trades, minimum 30 $ hors levier, en paper comme en live ; compound seulement si le capital est ≥ 500 $.
+- **Audit avant changement** : les tailles variaient de 38 à 67 $ de notionnel (continuation = 20 % du capital, rebond composé, réductions corrélé / short prudent BTC / bêta / vigilance / ascenseur) ; le compound n'existait que sur la continuation (à chaque trade) et sur les emplacements (une fois par jour).
+- **Changement (décision, paper et live)** : `SCALP_FIXED_ON` (1) : chaque trade Scalp ouvre avec `SCALP_FIXED_MARGIN_USD` (30 $) de marge, soit 90 $ de notionnel à levier 3. Compound seulement si le capital courant ≥ `SCALP_COMPOUND_FROM_USD` (500 $) : marge = max(30 $, capital × `SCALP_FIXED_COMPOUND_PCT` 6 %) (6 % de 500 $ = 30 $, pas de saut). Toutes les réductions de taille sont désactivées ; l'élargissement du stop (ascenseur, oscillation) reste mais la taille ne baisse plus, la perte maximale en $ augmente donc avec le stop. Refus si la marge déjà engagée + 30 $ dépasse le capital courant (capital 64 $ : 2 trades à la fois). `SCALP_FIXED_ON` = 0 revient aux anciennes tailles. L'Auto zone garde sa taille propre.
+- **Attention** : perte par stop environ 2,5 × plus forte qu'avec la marge de continuation d'avant (≈ 12,7 $). Le live utilise la même règle ; marge libre Hyperliquid vérifiée comme avant.
+- Test : marges 30 $ jusqu'à 499,9 $, 36 $ à 600 $, 60 $ à 1 000 $, retour aux anciennes tailles à 0.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.568 — Principes de trading : contexte, confluence, risque/rendement net + backtest + test fantôme
+- **Demande** : juger et construire le Scalp sur des principes indépendants de l'historique du bot (contexte majeur, confluence de 3 critères, ratio risque/rendement ≥ 1 net de frais, pause macro 30 min, rigueur statistique), et les valider AVANT de les activer.
+- **Nouveau module `confluence.py`** (fonctions pures, mêmes règles pour le trading, le backtest et le test fantôme) :
+  1. **Contexte** : H1 dans le sens (EMA20 > EMA50 et clôture > EMA50 pour un achat ; `SCALP_CONF_H1_STRICT` 0 = « pas contre »), H4 (bougies de 4 h reconstruites du H1) pas contre.
+  2. **Confluence** (`SCALP_CONF_MIN` = 3 sur 3) : (a) zone H1 testée ≥ `SCALP_CONF_MIN_TOUCHES` (2) fois ou chiffre rond ; (b) RSI 5 min extrême (≤ `SCALP_CONF_RSI` 35 / ≥ 65) ou réaction sur l'EMA 20 / 50 en 15 min ; (c) bougie de retournement 5 min (marteau, avalement, étoiles) sur la zone, ou cassure de base 1 min.
+  3. **Risque/rendement** : stop au-delà de la zone (+ `SCALP_CONF_PAD_ATR`), borné `SCALP_CONF_SL_MIN_PCT` 0,4 – `SCALP_CONF_SL_MAX_PCT` 1,0 % ; objectif = `SCALP_CONF_RR` (1,5) × stop ; refus si (objectif − frais) / (stop + frais) < `SCALP_CONF_MIN_RR` (1,0), frais `SCALP_CONF_FEE_PCT` 0,10 % ; refus s'il n'y a pas de place avant la zone opposée.
+- **Porte dans le trading** : `SCALP_CONF_ON` = **0 par défaut** (aucun changement de décision tant que tu ne l'actives pas). À 1 : tout signal Scalp (rebond, continuation, cassure) doit respecter les principes ; stop et objectif du trade sont ceux des principes ; la raison du refus s'écrit au journal.
+- **Backtest** (écran Scalp, bloc « Principes de trading ») : télécharge 5 min / 15 min / 1 h de Hyperliquid (1 à 16 jours, jusqu'à 80 actifs, 0,3 s entre requêtes), rejoue les principes bougie par bougie sans regarder le futur (entrée à l'ouverture suivante, stop d'abord si stop et objectif sont touchés dans la même bougie, frais déduits, une position par actif, sortie à 24 bougies). Compare **principes complets / 2 critères sur 3 / contexte seul / témoin sans filtre**, avec taux de réussite + intervalle de confiance 95 %, gain/perte moyens, ratio, espérance, net en $ (30 $ × 3) et espérance par moitié de période. Résultat gardé dans `conf_backtest.json` (à côté de la base).
+- **Test fantôme** (`SCALP_CONF_SHADOW_ON` = 1) : à chaque bougie 5 min clôturée, le bot évalue les principes sur tous les actifs analysés ; un signal valide ouvre un trade VIRTUEL (aucun ordre, aucune marge) suivi jusqu'au stop / objectif / durée ; résultats cumulés dans le même bloc (`conf_shadow.json`).
+- **Pause macro** : défaut `SCALP_MACRO_BEFORE_MIN` / `AFTER_MIN` passés à 30 / 30 (une valeur déjà enregistrée dans tes réglages reste prioritaire : à vérifier).
+- **Rien n'est supprimé** : les mécanismes antérieurs gardent leur interrupteur. Nettoyage des filtres redondants seulement après un résultat probant.
+- **Critère de validation proposé (à fixer avant de lire les résultats)** : ≥ 100 trades, espérance nette positive, borne basse de la réussite au-dessus du seuil d'équilibre, espérance positive dans les DEUX moitiés de période, et nettement meilleure que le témoin.
+- **Limites** : l'historique 5 min couvre ~16 jours, donc un seul régime de marché ; la partie 1 min (cassure de base) ne se juge que par le test fantôme ; le backtest suppose l'exécution à l'ouverture suivante sans glissement.
+- Tests : `test568` (contexte, 3 critères, ratio net, place avant zone opposée, stop d'abord, statistiques, absence de gain sur données aléatoires = témoin ≈ −frais) et `test568b` (porte, test fantôme jusqu'à la clôture, rapport).
+- Fichiers : confluence.py (nouveau), scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.569 — Zones étroites, stop au-delà du bruit
+- **Constat** : (1) le relevé des actifs montre des « zones Daily » de 5 à 50 % du prix (JUP ~49 %, SEI ~30 %, RENDER ~29 %, SOL ~19 %) et le trade flash PENDLE #1175 (10:57 → 11:00, −0,67 $ net) est entré sur une résistance de 3,3 % de large avec un stop de 0,50 % ≈ 1 ATR 5 min (volatilité de PENDLE ≈ 0,5 %) ; le stop a aussi été dépassé de 0,156 % à l'exécution (−0,656 % de prix au lieu de −0,50 %). (2) Mon module de confluence v4.568 n'avait pas de largeur maximale de zone : le critère « zone clé » était trop facile à remplir sur une zone large.
+- **Changements** :
+  1. **Principes** : largeur maximale d'une zone H1 `SCALP_CONF_ZONE_MAX_ATR` (1,5 ATR 1 h, via `max_width_atr` de `find_zones`) ; une zone plus large est découpée en zones étroites. Stop des principes au moins `SCALP_CONF_SL_ATR` (1,5) × ATR 5 min ; refus « bruit trop grand » si le stop nécessaire dépasse `SCALP_CONF_SL_MAX_PCT` (1,0 %).
+  2. **Chemin actuel, rebonds seulement (décision, paper et live)** : `SCALP_SL_ATR_FLOOR_ON` (1) relève le stop à `SCALP_SL_ATR_FLOOR` (1,5) × ATR 5 min (plafond `SCALP_SL_FLOOR_MAX_PCT` 1,5 %), jamais plus serré qu'avant ; l'objectif suit : max(`SCALP_TP_PCT`, `SCALP_SL_FLOOR_RR` 1,5 × stop). Taille inchangée (30 $ de marge) : la perte maximale augmente avec le stop. PENDLE (ATR 5 min 0,5 %) : stop 0,50 → 0,75 %, objectif 0,6 → 1,13 %. Continuation (déjà en ATR), oscillation et cassure de base (stop = bord de la base) ne sont pas touchées. `SCALP_SL_ATR_FLOOR_ON` = 0 revient à la v4.568.
+- **Flux absent** (AAVE, EIGEN, GMX, OP, PENDLE, POL, RENDER, SEI, WIF : « pas encore de données ») : le code traite l'absence de flux comme « pas de blocage » (donnée manquante ≠ flux contraire) ; les entrées sur ces actifs reposent donc sur les autres signaux. Non modifié.
+- **Backtest** : relancer après dépôt (les zones étroites changent le critère « zone clé »). `SCALP_CONF_ON` reste à 0.
+- Tests : `test569` (plancher de stop, largeur des zones ≤ 1,5 ATR, refus « bruit trop grand »).
+- Fichiers : confluence.py, scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.570 — Contexte unique H1 / H4 (fin de la cacophonie des tendances)
+- **Constat** : cinq lectures de « tendance » coexistaient (fond = prix / EMA200 1 h ≈ 8 jours, étiqueté « 1h » ; Daily du Top-down ; veto H4 v4.559 ; blocs H1 de la continuation = `mtf.trend` 1 h ; EMA20/50 H1 du module de confluence v4.568), avec des définitions, des seuils et des replis silencieux différents ; elles pouvaient se contredire sur un même actif.
+- **Changement (décision, paper et live)** : `SCALP_CTX_ON` (1) : **une seule fonction** `confluence.market_context` (H1, H4 reconstruit du H1, M5 pour information) avec la même définition partout (haussier = EMA20 > EMA50 et clôture > EMA50 ; baissier = inverse ; sinon neutre). Une porte unique dans `_take`, pour TOUS les modes (rebond, continuation, cassure), remplace le veto H4 (v4.559) et les trois blocs « H1 contraire » de la continuation / soutenue. `SCALP_CTX_MODE` 1 : aucun des deux horizons contre ET au moins un dans le sens ; 2 : H1 et H4 tous deux dans le sens. **Donnée manquante (série trop courte) ou périmée (dernière bougie H1 clôturée il y a plus de 3 h) = refus**, plus de valeur devinée. Les mêmes fonctions servent à la confluence (v4.568) et au backtest. `SCALP_CTX_ON` = 0 revient à la v4.569.
+- **Écran** : « fond 8 j (EMA200 1 h) » remplace « fond … (1h) » ; nouvelle ligne « 🎯 Contexte scalp (H4 / H1 / M5) → achats / ventes autorisés ou aucun sens » par actif ; ligne de santé « actifs lisibles x/y · flux disponible x/y » (survol = actifs concernés) dans le Scalp.
+- **Non modifié** : la pente 1 h, le R² et le mouvement 1 min de la continuation restent des conditions du SIGNAL de continuation (pas du contexte) ; le flux absent reste « pas de blocage » (affiché mais pas corrigé : un ré-abonnement automatique risque de dupliquer les transactions du tampon, à étudier à part) ; `SCALP_CONF_H1_STRICT` n'est plus utilisé (remplacé par `SCALP_CTX_MODE`).
+- Tests : `test570` (définition, modes 1 et 2, un seul horizon contre, donnée courte, donnée périmée, série vide), `test570b` (porte dans le Scalp, ligne de contexte, santé) ; `test550` couvre désormais le chemin historique avec `ctx_on` = 0.
+- Fichiers : confluence.py, scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.571 — Flux de transactions : réabonnement après reconnexion + âge du dernier flux
+- **Constat** (relevé du 04/11 13:50) : 14 actifs sans flux (APT, BNB, EIGEN, GMX, JUP, OP, PENDLE, POL, RENDER, SEI, SUSHI, TAO, TIA, WIF), alors que les actifs suivis par le bot principal en avaient. Cause trouvée dans `ScalpCrypto._flow` : un actif hors de la liste du bot (abonné « à la volée ») n'était abonné que si son tampon de transactions n'existait pas encore ; après une reconnexion du WebSocket, `_subscribe_trade_flow` ne réabonne que les actifs de `SYMBOLS`, l'ancien tampon existait toujours et l'actif n'était JAMAIS réabonné. Non vérifiable sur les journaux du bot (hypothèse cohérente avec la liste des actifs concernés).
+- **Changement (aucune règle de décision)** : l'abonnement se décide sur la génération du WebSocket (horodatage de souscription + objet `info`) : à chaque (re)connexion, les actifs du Scalp hors `SYMBOLS` sont réabonnés une fois ; les actifs de `SYMBOLS` ne sont jamais abonnés par le Scalp (pas de double abonnement). L'écran affiche, au survol de la ligne « Contexte H4/H1 », pour chaque actif sans flux : « aucune transaction reçue » ou « dernière il y a N min », et le nombre d'abonnements lancés par le Scalp.
+- **Réserve** : si le SDK conserve l'ancien abonnement après reconnexion, une transaction peut être comptée deux fois dans le tampon ; le ratio acheteurs / vendeurs n'en est pas changé, seul le nombre de transactions est doublé.
+- **Capital paper** : `SCALP_CAPITAL_USD` 300 + le bouton « Repartir du capital de départ à partir de maintenant » (sinon le capital courant = 300 $ + tout le net déjà clôturé, soit 259,45 $ aujourd'hui).
+- Tests : `test571` (actif suivi jamais abonné par le Scalp, actif à la volée abonné une fois, réabonné après reconnexion avec ancien tampon, réabonné si l'objet `info` change, résumé de santé).
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.572 — TTP complémentaire à +0,6 % du prix (Scalp)
+- **Constat** (AAVE #1177) : pic à +0,65 % du prix, retombé à +0,22 % ; entre le stop de rentabilité (+0,10 %) et l'objectif (+1,09 %), rien ne suivait le prix. Le verrou du pic (armement 1,0 %) et le suiveur après objectif n'étaient pas atteints.
+- **Changement** : chaque nouveau trade Scalp (paper et live, mêmes règles) reçoit un trailing take profit complémentaire : armé quand le pic atteint `SCALP_TTP_ARM_PCT` (0,6 % du prix), sortie « TRAILING TAKE PROFIT » si le prix recule de `SCALP_TTP_TRAIL_PCT` (0,2 %) depuis le pic. Soit une sortie garantie vers +0,40 % au plus bas dès que le pic atteint +0,6 %. `SCALP_TTP_ON` = 0 désactive ; armement 0 = désactivé.
+- Il s'ajoute à l'existant (stop de rentabilité, verrou du pic, objectif + laisser courir, durée max). Il utilise le TTP déjà présent dans le gestionnaire d'ordres (aucun nouveau mécanisme de sortie).
+- Ne s'applique qu'aux trades ouverts après le déploiement (les positions déjà ouvertes gardent leurs paramètres).
+- Réserve : en coupant à −0,2 % du pic, le TTP peut sortir avant un mouvement plus long ; le suiveur de 0,2 % après objectif reste inchangé. À juger sur ~60 trades : gain moyen des trades à pic ≥ 0,6 %, et part de ceux qui auraient continué.
+- Tests : test572 (réglages, paramètres transmis, bornes) + régression.
+- Fichiers : scalp_crypto.py, bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.573 — Backtest : nouvel essai, seconde passe, erreurs lisibles
+- **Constat** : au backtest du 04/11, 11 actifs sur 29 ont été ignorés avec « ClientError » sans autre information (probablement limite de requêtes d'Hyperliquid, non confirmé : le message n'était pas conservé). Résultat calculé sur 18 actifs seulement.
+- **Changement (aucune règle de trading)** : chaque requête de bougies est retentée jusqu'à 4 fois (attente 2, 4, 8 s) ; pause entre requêtes portée de 0,3 à 0,6 s ; les actifs en échec sont repris dans une seconde passe après 30 s de repos ; les actifs encore en erreur affichent le code et le message réels (ex. « ClientError 429 : … ») ou « données insuffisantes ». Le résumé indique combien d'actifs ont été repris. Durée par défaut du backtest : 16 jours (maximum).
+- Durée attendue : environ 1 à 3 minutes pour 29 actifs. Les règles testées sont celles de la v4.570 (aucun seuil modifié).
+- Tests : test573 (2 échecs puis succès, échec total avec code, seconde passe, actif toujours en erreur) + régression.
+- Fichiers : confluence.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.574 — Dernière modification avant le gel de mesure (observation seule)
+- **Aucune règle d'entrée, de sortie, de taille ou de filtre n'est modifiée.**
+- **CSV** : deux colonnes en fin de ligne, `flux_dispo` (oui / non : le flux de transactions de l'actif était-il disponible à l'ouverture) et `flux_age_s` (âge en secondes de la dernière transaction reçue). Permet de séparer, dans l'analyse, les trades pris avec et sans flux. Trades antérieurs : colonnes vides.
+- **Suivi après sortie** : il existait déjà pour les STOP LOSS, « durée max » et « sans progrès » du Scalp. Ajout des **DUREE MAXIMALE des ordres sur zone** (même suivi à 1 h et 3 h, colonnes `stop_h1_*` / `stop_h3_*` du CSV, type « durée »). Sert à savoir si prolonger la durée aurait aidé.
+- **Protocole de gel (15 jours)** : à partir du déploiement de cette version, aucune modification des règles du Scalp ni des ordres sur zone (réglages `SCALP_*` / `ZONEORD_*` compris). Exceptions : correction de bug ou risque de sécurité, notée ici avec sa date, et la période de mesure est alors coupée à cette date. L'affichage seul n'est pas une modification.
+- **Critères fixés avant mesure** : au moins 100 trades par mode (sinon on prolonge, on ne conclut pas) ; espérance nette positive dans les deux moitiés ; borne basse de l'intervalle de réussite au-dessus du seuil de rentabilité ; ventilation par motif de sortie et par type de signal. Le backtest n'est pas un critère (sorties simplifiées, règles différentes).
+- **À régler avant le début du gel** : flux ≈ 30/30 après la v4.571 ; `SCALP_CAPITAL_USD` = 300 puis « Repartir du capital de départ » ; fixer `SCALP_SUS_ON` et la pause macro 30/30 ; `SCALP_CONF_ON` = 0.
+- Tests : test574 (durée maximale des ordres sur zone suivie, stop dynamique non suivi, colonnes du CSV) + régression.
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## GEL DE MESURE — départ le 04/11/2026 à 20:41 (UTC−4), fin le 19/11/2026 à 20:41
+- Version figée : **v4.574** (aucune modification des règles du Scalp ni des ordres sur zone pendant la période).
+- Réglages confirmés par l'utilisateur au départ : `SCALP_CAPITAL_USD` 300 avec remise à zéro du capital ; `SCALP_SUS_ON` = 0 (pas de continuation « soutenue ») ; `SCALP_CONF_ON` = 0 ; pause macro 30/30 (valeurs confirmées à jour) ; flux Scalp 29/29 et contexte 29/29 lisibles à 20:34.
+- Photo de départ (avant gel, mélange de versions, à ne pas compter) : 46 trades clôturés le 04/11, 13 gagnants au net, −8,84 $ net (Scalp −4,93 $, ordres sur zone −3,91 $) ; total paper 532 trades, −11,87 $ brut, −42,57 $ net.
+- Critères (rappel) : au moins 100 trades par mode (sinon prolonger) ; espérance nette positive dans les deux moitiés ; borne basse de l'intervalle de réussite au-dessus du seuil de rentabilité ; ventilation par motif de sortie et par type.
+- À reprendre APRÈS la mesure, jamais pendant : Scalp à 120 min, stop resserré sur vrai changement de tendance, invalidation de zone, stop de rentabilité sur ordres sur zone, enregistrement des signaux inverses, colonne « espérance avant frais » du backtest.
+- Exceptions : correction de bug ou de sécurité uniquement, notée ici avec sa date ; la mesure est alors coupée à cette date.
+
+## v4.575 — Correction d'AFFICHAGE du diagnostic de flux (aucune règle modifiée, compatible avec le gel)
+- **Problème** : la ligne « Flux transactions : pas encore de données » du diagnostic par actif lisait le suivi du bot principal (`trade_flow_history`, échelle −1 à +1), pas le flux utilisé par le Scalp. 16 actifs sur 29 affichaient « pas encore de données » alors que le flux du Scalp était disponible sur 29/29 (carte Scalp, 20:34). L'affichage induisait en erreur.
+- **Correction** : la ligne est renommée « Flux transactions (bot principal, −1 à +1) : … pas de suivi pour cet actif » et une seconde ligne « 🌊 Flux lu par le Scalp » donne ce que le Scalp lit réellement : part d'achats sur 10 min et nombre de transactions, ou « aucune transaction reçue » / « dernière il y a N min ». Lecture seule : aucun abonnement, aucune décision modifiée.
+- Gel : seul l'affichage change. Le redéploiement redémarre le bot (comme tout déploiement), sans effet sur les règles, les réglages ni le capital. Pas de coupure de la période de mesure.
+- Tests : test575 (part d'achats, tampon périmé, actif sans transaction, aucun abonnement) + régression.
+- Fichiers : scalp_crypto.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.576 — Affichage : mesures après sortie dans un onglet (aucune règle modifiée, compatible avec le gel)
+- Historique manuel : les tableaux « que fait le prix après la sortie ? » (Swing Support, etc.) ne s'empilent plus en haut de l'historique. Nouvel onglet **📊 Mesures après sortie**, à côté de « 📜 Trades » et « 📅 Par jour ».
+- Carte « Ordres sur zone » : la mesure des stops est repliée par défaut (clic pour déplier).
+- Aucune donnée ni décision modifiée ; le suivi après sortie continue de se remplir à l'identique.
+- Fichiers : bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.577 — Affichage : onglets d'historique séparés (aucune règle modifiée, compatible avec le gel)
+- Historique manuel : l'onglet **PAPER** ne montre plus les trades Scalp ; il s'ouvre filtré sur l'origine « 🎯 Auto zone » (le sélecteur d'origine reste modifiable : « Toutes origines » affiche aussi les trades paper manuels/autres hors Scalp). L'onglet **PAPER SCALP** ne contient que les trades Scalp. Les compteurs des onglets suivent la même règle.
+- Onglet LIVE inchangé. Aucune donnée, règle, réglage ni capital modifié ; pas de coupure de la période de mesure.
+- Outil de build index.html recréé (esbuild), même résultat que précédemment.
+- Fichiers : bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.578 — Affichage : historique complet pendant le gel (aucune règle modifiée, compatible avec le gel)
+- Constat : l'historique affiché et les exports CSV ne gardaient que les 300 trades paper les plus récents, Scalp et Auto Zone confondus (environ 8 jours à ce rythme). Rien n'était effacé de la base, mais les plus anciens trades du gel seraient sortis de l'écran et des exports.
+- Correction : nouvelle lecture à la demande `/api/manual/history_full` (compressée) qui renvoie jusqu'à 1 500 trades Scalp, 800 Auto Zone, 300 autres paper et 300 live. La page l'utilise pour les onglets, les compteurs et l'export CSV ; le flux de 4 s reste léger (300 par mode) et ses lignes récentes priment. Le plafond est par catégorie, donc le Scalp ne chasse plus les trades Auto Zone.
+- Aucune donnée, règle, réglage ni capital modifié ; pas de coupure de la période de mesure. Le redéploiement redémarre le bot comme tout déploiement.
+- Limite connue : les cartes qui relisent 400 à 800 trades (statistiques Scalp, zone) gardent leur fenêtre actuelle ; seuls l'écran d'historique et l'export sont élargis.
+- Fichiers : manual_trading.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.579 — Affichage : l'erreur « suivi des refus » disparaît quand le suivi refonctionne (aucune règle modifiée, compatible avec le gel)
+- Constat (10/11) : un 429 ponctuel d'Hyperliquid restait affiché pendant plus de 29 h dans « Dernière erreur » (même date et même identifiant CloudFront que la veille), car cette source n'était pas effacée contrairement à « univers » et « bougies ».
+- Correction : `_shadow_eval` efface l'erreur « suivi des refus » dès qu'une évaluation réussit sans nouvelle erreur dans le même passage. Une erreur d'une autre source n'est pas touchée. Testé (succès, échec, autre source).
+- Le suivi des refus reste une mesure en lecture seule : aucune décision d'entrée ou de sortie, aucun réglage, aucun capital modifié. Pas de coupure de la période de mesure.
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.580 — Diagnostic : durée des étapes du cycle principal (aucune règle modifiée, compatible avec le gel)
+- Constat (11/11) : la carte serveur affiche régulièrement « dernier cycle il y a 45 à 62 s » pour un cycle prévu toutes les 10 s. L'heure du cycle est notée juste avant la pause de 10 s, donc ces valeurs correspondent à des cycles de 35 à 50 s. Rien ne mesurait la durée de chaque étape.
+- Ajout : chronométrage de chaque grande étape du cycle (alerte WebSocket, funding, taux de gain, suivi des blocages, données multi-échelles, enregistreur de flux, scalp forex, swing FX, swing support, trend FX, seuils de confiance, prix, analyse des actifs, suivis de trades, synchro live, module manuel et ordres sur zone, enregistrements, envoi de l'état).
+- Affichage : nouvelle ligne « Durée des cycles (30 min) » dans la carte serveur (moyenne, maximum, étape la plus lente, nombre de cycles > 30 s). Journal : une ligne `[CYCLE LENT]` avec les trois étapes les plus longues quand un cycle dépasse 30 s (au plus une toutes les 2 min).
+- Aucune décision de trading, aucun réglage ni capital ne dépend de cette mesure ; pas de coupure de la période de mesure. Surcoût : quelques lectures d'horloge par cycle.
+- Fichiers : bot_engine.py, api.py, index.html, index_src.html, README.md.
+
+## v4.581 — Diagnostic : Ichimoku enregistré sur chaque trade (aucune règle modifiée, compatible avec le gel) — 15/11/2026
+- Demande : pouvoir tester, après le gel, si l'Ichimoku (paramètres MT5 par défaut 9 / 26 / 52, décalage 26) sépare les bons trades des mauvais, avant d'en faire un filtre d'entrée ou la base d'une stratégie sur l'or.
+- Ajout : calcul de l'Ichimoku en M5, M15 et H1 à l'ouverture de chaque trade Scalp et au déclenchement de chaque ordre Auto Zone. Mesures par unité de temps : écart du prix à la Tenkan et à la Kijun, Tenkan − Kijun, bougies depuis le dernier croisement, pente de la Kijun, position de la Chikou, nuage projeté (Senkou A / B sur les 52 dernières bougies) et nuage actuel (position, distance au bord, épaisseur, couleur).
+- Source : cache de bougies déjà chargé, lu sans aucune requête réseau supplémentaire. Aucune donnée future (bougies clôturées seulement). Nuage actuel disponible en H1 ; en M5 et M15 le cache (60 bougies) ne permet que le nuage projeté (il faut 78 bougies pour le nuage actuel, et le cache n'a pas été agrandi pour ne pas modifier les autres indicateurs).
+- Export CSV : 42 colonnes en fin de fichier (`ich_m5_…`, `ich_m15_…`, `ich_h1_…`). Les trades ouverts avant la v4.581 n'ont pas ces colonnes remplies.
+- Aucune décision de trading, aucun réglage ni capital ne dépend de cette mesure ; pas de coupure de la période de mesure du gel (04/11 20:41 → 19/11 20:41).
+- Fichiers : mtf_analysis.py, scalp_crypto.py, zone_orders.py, bot_engine.py, index.html, index_src.html, README.md.
+
+### Liste d'après gel — ajout du 15/11/2026 (documentation seulement, aucune modification du code)
+1. **100 bougies M5 / M15 pour l'Ichimoku, sans changer les décisions** : le cache passe de 60 à 100 bougies (il en faut 78 pour le nuage actuel) ; chaque indicateur existant continue de lire les 60 dernières bougies, comme avant. Contrôle : mêmes données, mêmes décisions avant et après.
+2. **Mesure séparée de l'effet des fenêtres plus longues sur les décisions** (par exemple EMA50 15 min : environ 9 % de poids sur la valeur de départ avec 60 bougies, environ 2 % avec 100) : mêmes signaux calculés avec 60 puis 100 bougies, nombre de décisions qui changent, résultat de ces trades en paper. Changement de règle : uniquement avec l'accord de l'utilisateur, après la mesure, un seul changement à la fois.
+
+## v4.582 — Diagnostic : zones de liquidité enregistrées sur chaque trade (aucune règle modifiée, compatible avec le gel) — 17/11/2026
+- Demande : pouvoir tester, après le gel, si les zones de liquidité (égaux hauts et bas, balayages, ruptures confirmées par une bougie M5 clôturée) séparent les bons trades des mauvais, avant de décider d'un test de trading sur rupture.
+- Ajout : calcul en M5 et en M15 à l'ouverture de chaque trade Scalp et au déclenchement de chaque ordre Auto Zone (mêmes points d'enregistrement que l'Ichimoku de la v4.581).
+- Définitions (fixées avant toute mesure) : pivots = sommets ou creux plus extrêmes que les 2 bougies de chaque côté, deux pivots à moins de 4 bougies comptent pour un seul ; **égaux hauts / égaux bas** = au moins 2 pivots regroupés à moins de 0,3 × ATR (14) l'un de l'autre, niveau = le plus haut des égaux hauts (le plus bas des égaux bas) ; la dernière bougie n'entre jamais dans un niveau (aucune donnée future).
+- Mesures par unité de temps : `eqh_dist_pct` / `eql_dist_pct` (distance du prix au plus proche niveau au-dessus / en dessous), `eqh_n` / `eql_n` (pivots du niveau), `eqh_age` / `eql_age` (bougies depuis le dernier pivot), `sweep_haut` / `sweep_bas` (bougies depuis un balayage : mèche au-delà du niveau, clôture revenue de l'autre côté, sur les 6 dernières bougies), `rupt_haut` / `rupt_bas` (0 aucune, 1 la bougie a clôturé au-delà du niveau, 2 la bougie entière, mèche comprise, est au-delà ; la dernière clôture doit rester au-delà ; sur les 3 dernières bougies) avec `rupt_*_k` (bougies depuis la rupture), `atr_pct`.
+- Source : cache de bougies déjà chargé (60 bougies M5 et M15), sans requête réseau supplémentaire. Export CSV : 26 colonnes en fin de fichier (`liq_m5_…`, `liq_m15_…`). Les trades ouverts avant la v4.582 n'ont pas ces colonnes remplies.
+- Aucune décision de trading, aucun réglage ni capital ne dépend de cette mesure ; la période de mesure du gel (04/11 20:41 → 19/11 20:41) n'est pas interrompue.
+- Test de trading sur rupture : non implémenté dans cette version (voir la question posée à l'utilisateur ; il faudra des règles fixées avant la mesure, un seul changement à la fois, paper d'abord).
+- Fichiers : mtf_analysis.py, scalp_crypto.py, zone_orders.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.583 — Diagnostic : journal des ruptures de liquidité M5 (observation seule, aucun ordre, compatible avec le gel) — 17/11/2026
+- Demande : tester si une bougie M5 complète qui rompt une zone de liquidité (égaux hauts / bas) prolonge le mouvement. Choix : journal d'événements dès maintenant, pas de trades (paper après le gel, si les données le justifient).
+- Événement : à chaque bougie M5 clôturée, par actif, si la bougie vient de clôturer au-delà d'un niveau d'égaux hauts (hausse) ou d'égaux bas (baisse) après avoir clôturé en deçà, et que la dernière clôture est encore au-delà. Code 1 = clôture au-delà ; code 2 = bougie entière (mèche comprise) au-delà. Définitions de la v4.582 inchangées.
+- Test hypothétique : entrée à la clôture de la bougie de rupture, dans le sens de la rupture ; stop et objectif = plan de continuation du Scalp (`shadow_plan`), frais 0,09 %. Évaluation 65 min plus tard sur les 12 bougies M5 suivantes (premier touché, net, max favorable / adverse, retours à 15, 30 et 60 min), sans regard dans le futur (première bougie entièrement après la rupture).
+- Contexte enregistré : niveau rompu, nombre de pivots, distance de la clôture au niveau, ATR M5 %, tendance H1.
+- Charge : lecture du cache de bougies existant ; une seule requête REST par événement évalué. Réglage `SCALP_LIQ_JOURNAL_ON` (1 par défaut) pour l'arrêter. Mémoire : 1 500 derniers événements.
+- Affichage : carte « RUPTURES DE LIQUIDITÉ M5 » dans le Scalp (groupes : toutes, hausse, baisse, bougie entière, dans le sens de H1, contre H1) + bouton « ⬇ CSV ruptures » (route `/api/scalp/liq_events`).
+- Lecture : pas de conclusion avant 100 ruptures évaluées ; la comparaison avec une entrée au hasard au même moment reste à faire avant toute règle. Aucune décision, aucun réglage, aucun capital ne dépend de ce journal ; la période de mesure (04/11 → 19/11 20:41) n'est pas interrompue.
+- Fichiers : mtf_analysis.py (niveau, pivots et distance de la rupture), scalp_crypto.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.584 — Affichage seul : statut du journal des ruptures et réglage visible — 20/11/2026
+- Constat : le réglage `SCALP_LIQ_JOURNAL_ON` (v4.583) n'était pas dans la liste des réglages affichés, et la carte n'apparaissait qu'après la première rupture, sans moyen de voir si le journal tournait.
+- Ajout : réglage visible (1 = actif, 0 = arrêt) ; la carte « RUPTURES DE LIQUIDITÉ M5 » s'affiche toujours avec le statut (journal actif / arrêté, heure de la dernière analyse, nombre d'actifs analysés sur la dernière bougie M5). Les lignes par groupe n'apparaissent qu'avec au moins une rupture.
+- Aucune règle de trading, aucun réglage de décision, aucun capital modifié.
+- Fichiers : scalp_crypto.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.585 — Scalp : plancher d'ATR 5 min (changement de règle d'entrée, demandé le 20/11/2026, après le gel)
+- Règle : pas d'entrée Scalp (rebond, cassure, continuation, tous types) quand l'ATR 5 min est sous `SCALP_MIN_ATR5_PCT` % du prix. Valeur par défaut **0,30** ; 0 = désactivé. Le refus est inscrit au journal (« marché trop calme (ATR 5 min x % < 0,3 %) »). Les signaux sans ATR ne sont pas bloqués. Paper et live suivent la même règle.
+- Pourquoi 0,30 : sur les 729 trades du gel (04/11 20:41 → 19/11 20:41), le quart le plus calme (ATR 5 min < 0,26 %) avait 29,0 % de réussite et −0,120 $ par trade ; avec un plancher à 0,30 il resterait 465 trades, net −35,51 $ au lieu de −66,91 $, soit −0,076 $ par trade au lieu de −0,092 $.
+- Limites : exploration sur les mêmes données qui ont inspiré la règle (plusieurs seuils comparés) ; l'écart n'est pas significatif ; les deux moitiés restent négatives (−13,44 $ et −22,07 $) ; le net recule surtout parce qu'il y a moins de trades (moins de frais), le brut par trade ne devient pas positif. Le plancher d'ATR 15 min existant (`SCALP_MIN_ATR15_PCT`, 0) n'apportait aucun gain par trade sur ces données (−0,094 à −0,134 $ par trade) : il n'est pas utilisé.
+- Mesure de cette règle : comparer à la référence du gel (−0,092 $ par trade, 35,5 % de réussite, 729 trades). Lecture à partir de 100 trades après le changement, avec les mêmes critères (net positif dans les deux moitiés, borne basse de Wilson au-dessus de l'équilibre, clusters de 5 min). Ne pas changer d'autre règle Scalp pendant cette mesure.
+- Retour arrière : mettre `SCALP_MIN_ATR5_PCT` à 0 dans les réglages.
+- Fichiers : scalp_crypto.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.586 — Scalp : plus d'entrée contre la tendance M15 (changement de règle d'entrée, demandé le 20/11/2026)
+- Règle : refus d'une **vente** quand la tendance M15 lue par le signal est haussière (clôture > EMA20 > EMA50), refus d'un **achat** quand elle est baissière. Tendance neutre, « soutenue » (continuation) ou absente : aucun blocage. Tous types de signal, paper et live. Réglage `SCALP_M15_COUNTER_BLOCK` (1 par défaut, 0 = désactivé). Refus inscrit au journal (« contre la tendance M15 … »).
+- Pourquoi : sur les 729 trades du gel, les 48 trades contre le M15 faisaient −11,00 $ (−0,229 $ par trade, 16,7 % de réussite [8,7–29,6], seuil d'équilibre environ 47 %), contre −0,080 $ par trade dans le sens du M15. Contre H1 : 0 trade ; contre H4 : 4 ; contre D1 : 10 (déjà bloqués ou trop peu). Auto Zone : aucun trade contre H1 (non concerné par cette règle).
+- Limites : gain attendu modeste (≈ +11 $ sur 15 jours), Scalp ne devient pas rentable avec cette règle seule ; échantillon de 48 trades, marché baissier (achats presque tous contre-tendance).
+- **Mesure** : deux règles d'entrée nouvelles sont actives (v4.585 plancher d'ATR 5 min 0,30 % depuis le 20/11 00:4x ; v4.586 M15 contre-tendance). Les deux effets ne sont pas séparables sur les trades futurs ; on les lira ensemble, avec les refus journalisés (nombre et motif) pour chiffrer ce que chaque règle a écarté. Référence : gel, 729 trades, 35,5 % de réussite, −0,092 $ par trade. Lecture à partir de 100 trades après la v4.586 (net positif dans les deux moitiés, borne basse de Wilson au-dessus de l'équilibre, clusters de 5 min). Ne pas changer d'autre règle Scalp pendant cette mesure.
+- Retour arrière : `SCALP_M15_COUNTER_BLOCK` = 0 (et `SCALP_MIN_ATR5_PCT` = 0 pour l'ATR).
+- Fichiers : scalp_crypto.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.587 — Auto Zone : plus d'entrée contre la tendance M15 (changement de règle, demandé le 20/11/2026)
+- Règle : au déclenchement d'un ordre sur zone, si la tendance M15 (clôture > EMA20 > EMA50 haussière ; inverse baissière ; 60 bougies M15 du cache, mêmes définitions que le Scalp) est contre le sens de l'ordre (vente en M15 haussier, achat en M15 baissier), l'ordre n'est pas ouvert (il est annulé avec le motif « contre la tendance M15 »). M15 neutre ou lecture impossible : pas de blocage. Réglage `ZONEORD_M15_COUNTER_BLOCK` (1 par défaut, 0 = désactivé).
+- Réserve importante : aucune mesure directe du M15 n'existe sur les 281 trades Auto Zone du gel (les exports n'ont que H1 et D1 à la création). Le cas est structurellement différent du Scalp : un ordre sur zone vend une résistance quand le prix y monte, donc le M15 est souvent haussier au déclenchement. Mesure indirecte (élan 1 h avant l'entrée, vers la zone = vente quand ça monte / achat quand ça baisse) : 123 trades sur 281 (44 %), net −5,56 $ (−0,045 $ par trade, 54,5 % de réussite), contre 151 trades à +3,46 $ (+0,023 $, 62,3 %). Même sens que la règle, mais écart non significatif, et la règle pourrait retirer une part importante des ordres.
+- Mesure : suivre le nombre d'ordres annulés pour ce motif et les trades restants ; comparer à la référence du gel (281 trades, 58,4 % de réussite, −0,011 $ par trade, brut +0,043 $). Lecture à partir de 100 trades après le changement avec les mêmes critères. Si le nombre de trades tombe trop bas, mettre le réglage à 0.
+- Retour arrière : `ZONEORD_M15_COUNTER_BLOCK` = 0.
+- Fichiers : zone_orders.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.588 — Auto Zone : rebond de confirmation ramené de 0,3 % à 0,1 % (changement de règle, demandé le 20/11/2026)
+- Règle : un ordre sur zone se déclenche maintenant après un rebond (achat) ou un recul (vente) de **0,1 %** depuis l'extrême atteint après le retour au niveau (`ZONEORD_CONFIRM_PCT`, 0,3 → 0,1). Les ordres déjà programmés gardent leur confirmation de 0,3 % ; les nouveaux utilisent 0,1 %. Si le réglage a été enregistré à la main dans l'interface, c'est cette valeur qui s'applique (vérifier dans les réglages Zone).
+- Pourquoi : l'entrée a lieu 0,3 % après l'extrême, soit 46 % du gain brut moyen d'un trade gagnant (0,656 %) et 41 % du stop moyen (0,728 %) sur les 281 trades du gel. Stop et objectif sont planifiés depuis le niveau de la zone mais appliqués depuis le prix d'entrée réel (`manual_trading.py`, `entry × (1 ± sl_pct)`) : le décalage d'entrée décale aussi l'objectif de 0,3 % (plus loin) et rapproche le stop de la zone. Rapport gain/perte planifié 2,31 (médiane), réalisé 0,86.
+- Risque connu : 0,1 % est proche du bruit. Plus d'entrées sur de fausses confirmations (zones qui cassent) sont possibles, donc davantage de stops. L'effet n'a pas été mesuré (aucune bougie rejouée) : c'est un test réel en paper.
+- Mesure : référence du gel (281 trades, 58,4 % de réussite, −0,011 $ par trade, brut +0,043 $) ; lecture à partir de 100 trades après le changement avec les mêmes critères. Les effets de la règle M15 (v4.587) et de cette confirmation ne sont pas séparables ; suivre le nombre d'ordres annulés, expirés, déclenchés et le taux de stop.
+- Retour arrière : `ZONEORD_CONFIRM_PCT` = 0,3.
+- Fichiers : zone_orders.py, api.py, bot_engine.py, index.html, index_src.html, README.md.
+
+## v4.589 — CORRECTIF : les réglages Scalp des v4.585 et v4.586 n'étaient pas actifs — 20/11/2026
+- Constat (check du 20/11 sur les exports) : sept trades Scalp ouverts après le dépôt de la v4.585 avaient un ATR 5 min sous 0,30 % (0,25 à 0,29 %), ce qui aurait dû être refusé.
+- Cause : dans `bot_engine.py`, `SCALP_MIN_ATR5_PCT` (0,30) et `SCALP_M15_COUNTER_BLOCK` (1) avaient été insérés dans la fin de ligne d'un commentaire, donc absents de `CONFIG`. Le code lisait alors la valeur de repli 0 (= désactivé). Plancher d'ATR 5 min et blocage M15 du Scalp n'ont donc **jamais filtré** de trade entre les v4.585 et v4.588. Auto Zone (`ZONEORD_M15_COUNTER_BLOCK`, confirmation 0,1 %) n'est pas concerné : ses valeurs viennent de `zone_orders.DEFAULTS` et de `CONFIG`, vérifiées.
+- Correctif : les deux clés sont maintenant de vraies entrées de `CONFIG`, et les valeurs de repli du code sont les valeurs voulues (0,30 et 1). Vérifié avec le `CONFIG` réel et avec une configuration vide : ATR 5 min 0,28 % refusé, 0,35 % accepté, vente avec M15 haussier refusée.
+- Conséquence pour la mesure : la référence « v4.585 + v4.586 » commence avec cette version (v4.589), pas avant. Les trades Scalp du 20/11 00:40 → dépôt de la v4.589 sont des trades **sans** ces filtres (16 trades ce jour-là : +2,09 $, 9 gagnants ; dont 7 sous 0,30 % d'ATR : −0,30 $).
+- Fichiers : bot_engine.py, scalp_crypto.py, index.html, index_src.html, README.md.
+
+## v4.590 — Journal des signaux refusés, test fantôme et descripteurs de régime (observation seule)
+- Objectif : savoir **dans quelles situations** les signaux refusés auraient gagné ou perdu, pour ne retenir un régime qu'après validation sur données nouvelles. Aucune règle de décision modifiée, aucun ordre.
+- Chaque signal refusé par un filtre Scalp (`atr5` : ATR 5 min < plancher ; `m15` : contre la tendance M15 ; `calm` : marché calme ; `ctx` : contexte H1 / H4) est inscrit (un suivi par actif, sens et filtre toutes les 15 min), puis rejoué 60 min plus tard sur les bougies 5 min **postérieures** au signal : entrée au prix du signal, stop / objectif de `shadow_plan` (plan de la continuation Scalp), frais 0,09 %, même bougie : stop d'abord. Retours à 15 / 30 / 60 min.
+- Descripteurs de régime fixés d'avance : M15, tendance H1, BTC 1 h, flux acheteur, efficacité M5 sur 24 bougies (ER), amplitude des 12 dernières bougies M5, Ichimoku H1 (écart à la Kijun, pente, Tenkan − Kijun, position et distance au nuage).
+- Réglage `SCALP_REFUS_JOURNAL_ON` (1 par défaut, 0 = arrêté). Stockage : meta `scalp_refus_shadow` (1500 derniers). API `GET /api/scalp/refus_events`. Carte « SIGNAUX REFUSÉS : TEST FANTÔME » + bouton « ⬇ CSV refusés ».
+- Message de refus ATR : 3 décimales. Lecture : au moins 100 refus évalués par filtre, puis validation jour par jour (les deux moitiés positives) avant toute activation.
+
+## v4.591 — Journal des refusés étendu : continuation, objectif atteint / mode prudent, poursuite, pause macro (observation seule)
+- Le test fantôme de la v4.590 couvre maintenant aussi : les refus de la détection de continuation (`c_r2` tendance 3 h irrégulière, `c_h1contre` dernière heure en sens contraire, `c_repli_vieux`, `c_repli_cours`, `c_repli_hors`, `c_pas_repli`, `c_elan_vol`, `c_mv1` mouvement 1 min contraire), `goal` (objectif du jour atteint / mode prudent / défensif), `chase` (poursuite du mouvement) et `macro` (pause macro). Les refus « marché non confirmé » restent suivis par l'ancien test (v4.514).
+- Sens d'un refus de continuation : pente 3 h (ou sens cité dans le motif du mouvement 1 min). Plan stop / objectif : `shadow_plan`, comme avant. Aucune règle de décision modifiée, aucun ordre.
+- Volume : un suivi par actif, sens et motif toutes les 60 min pour la continuation (15 min pour les autres) ; 2000 événements conservés ; évaluation jusqu'à 12 événements par passage (toutes les 2 min) ; enregistrement toutes les 90 s.
+- La carte affiche un groupe par motif (libellés fournis par le moteur) ; le CSV « refusés » contient le motif dans la colonne « filtre ».
+
+## v4.592 — Plafond du stop Scalp à 0,30 % + laboratoire : stops plafonnés, resserrement sur dégradation, échelles TP1 / TP2 / TP3
+- **Changement de règle (paper, demandé le 21/11)** : réglage `SCALP_SL_CAP_PCT` = 0,30 (0 = désactivé). Après tous les calculs de stop (ATR, plancher, ascenseur, principes), le stop de tout signal Scalp est plafonné à ce pourcentage du prix ; l'objectif n'est pas modifié. Stop sur clôture 5 min : le stop d'urgence est plafonné à 2 × le plafond (`SCALP_ASC_HARD_MULT`). Un stop déjà plus serré reste tel quel. Le live copie le paper (aucun trade live n'est ouvert par le bot).
+- **Justification (exploratoire, à confirmer)** : rejeu des 744 trades depuis le gel avec un stop plafonné d'après le creux de chaque trade : −73,16 $ → environ −56 $ à 0,30 %, positif dans les deux moitiés. Le rejeu ignore l'ordre des événements et le glissement. Attendu : moins de gagnants (environ 28 % au lieu de 35,5 %), pertes plus petites (environ −0,35 $ au lieu de −0,60 $, soit moins de 1 TTP moyen pour compenser). Le net reste négatif dans ce rejeu : le plafond ne suffit pas à rendre le Scalp rentable.
+- **Nouvelle base de mesure** : les règles « ATR ≥ 0,30 + M15 » de la v4.589 et le plafond sont désormais confondus. Lecture à 100 trades clos après le déploiement de la v4.592, comparés au gel (729 trades, 35,5 % de gagnants, −0,092 $ par trade).
+- **Laboratoire (observation seule)** : huit variantes ajoutées, rejouées sur les bougies 5 min des trades clos (anciens trades rejoués aussi) : stops plafonnés à 0,30 / 0,25 / 0,40 % ; `nogain20` (stop à −0,20 % tant que le gain n'a pas atteint +0,10 %) ; `noprog15` (stop à −0,15 % sans gain de +0,10 % après 15 min) ; `close2` (sortie sur 2 clôtures 5 min à −0,10 % ou pire sans gain de +0,15 %) ; `ech_a` (échelle 25 % à ½ objectif, 25 % à l'objectif, 25 % à 1,5 × l'objectif, 25 % en suiveur) ; `ech_b` (idem + stop de rentabilité dès le premier palier). Les trades sont rejoués une seconde fois (marqueur `ech_b`), 4 par passage.
+- Rappel : l'échelle de verrous `SCALP_LADDER_ON` (v4.524, désactivée) existe déjà ; elle relève le stop, elle ne ferme pas de parts.
+
+## v4.593 — Pas d'entrée Scalp contre la tendance M5 (paper) + colonne tend_m5
+- **Changement de règle (paper, demandé le 21/11)** : réglage `SCALP_M5_COUNTER_BLOCK` = 1 (0 = désactivé). Pas de vente quand la tendance M5 est haussière, pas d'achat quand elle est baissière. Tendance M5 = état du contexte (EMA20 / EMA50 des bougies 5 min en cache, mêmes états que la carte « Contexte scalp ») ; neutre ou inconnue : pas de blocage. S'applique à tous les types de signal du Scalp (la Zone n'est pas concernée). Le refus est inscrit au journal (« contre la tendance M5 ») et suivi par le test fantôme sous le code `m5`.
+- **Attendu / réserves** : un rebond est contre le M5 par construction (vente sur remontée vers une résistance). Sur 232 trades avec Ichimoku M5 (depuis le 15/11), environ 56 % des rebonds sont contre le M5 d'après cet indicateur de substitution (1 continuation sur 124) : le nombre d'entrées baissera nettement. Les rebonds contre le M5 perdaient moins que les autres dans cet échantillon (−0,124 $ contre −0,220 $ par trade, 60 et 47 trades) : l'hypothèse « le blocage évite des pertes » n'était pas soutenue par les données ; c'est une décision de l'utilisateur, à mesurer.
+- **Mesure** : le journal des refusés (code `m5`) donne ce que les trades bloqués auraient fait ; nouvelle colonne `tend_m5` à la fin du CSV (état M5 de chaque trade). Base de mesure : les règles ATR 5 min, M15, plafond de stop 0,30 % et M5 sont désormais cumulées ; lecture à 100 trades clos depuis le déploiement de la v4.593.
+
+## v4.594 — Laboratoire : entrée par ordre limite (frais maker), observation seule
+- **Constat à l'origine** (744 trades du Scalp depuis le gel) : résultat brut −12,89 $, frais −60,26 $, net −73,16 $ : les frais (0,09 % aller-retour au marché) font environ 82 % de la perte ; 152 trades gagnants en brut sont devenus perdants après frais. Frais Hyperliquid, palier de base : 0,045 % au marché (taker), 0,015 % en ordre limite (maker). Rejeu des mêmes trades à 0,06 % : −53,07 $ ; à 0,03 % : −32,98 $.
+- **Deux variantes** ajoutées au laboratoire : `lim0` (ordre limite posé au prix du signal) et `lim05` (0,05 % mieux que le signal : vente plus haut, achat plus bas). Rempli quand une bougie 5 min postérieure au signal traverse la limite d'au moins 0,02 % (traverser, pas seulement toucher : file d'attente), dans les 3 premières bougies (15 min) ; sinon annulé (trade manqué, compté 0). Après remplissage : même gestion que la règle actuelle depuis la bougie suivante, entrée au prix de la limite, frais 0,06 % (entrée maker 0,015 % + sortie au marché 0,045 %).
+- **Lecture** : la carte du laboratoire affiche, par variante, les signaux remplis, le net des remplis comparé au net réel au marché sur les mêmes trades, et les manqués (dont combien étaient gagnants au marché). C'est l'anti-sélection : un ordre limite se remplit surtout quand le prix revient contre nous.
+- **Limites** : bougies 5 min uniquement (la fin de la bougie du signal n'est pas vue : remplissages sous-estimés) ; la file d'attente réelle et les frais de palier supérieur ne sont pas modélisés. Aucune règle modifiée, aucun ordre.
+- Les trades déjà rejoués sont rejoués une fois de plus (marqueur `lim05`), 4 par passage de 2 minutes.
+
+## v4.595 — Spot-Accum et Accumulation mis en pause (AutoZone reprend leurs fonctions)
+- **Changement de configuration (demandé le 21/11)** : `SPOT_ACCUM_ENABLED` et `ACCUMULATION_ENABLED` passent à False. Migration unique au démarrage (meta `mig_4595_accum_off`) : l'état enregistré est forcé à False une seule fois ; les deux modes peuvent être réactivés ensuite dans l'interface sans que le prochain déploiement ne les recoupe. Code inchangé.
+- **Justification** (suivi_trades du 21/11, paper, 23/09 → 21/11) : Spot-Accum 166 trades, −9,24 $, WR 36 % ; Accumulation 30 trades, −3,36 $, WR 17 % ; brut négatif (−8,2 $) donc pas seulement un effet des frais ; la sortie « STRUCTURE CASSÉE » (72 trades) cumule −14,96 $ ; quasi plus de trades depuis le 15/10 (6).
+- **Suite** : AutoZone reprend le rôle « zones » ; sortie de structure sur clôture M5 à étudier pour Swing ; range et tenues longues pour AutoZone après lecture de ses 100 trades (v4.587 / v4.588) et des descripteurs communs (v4.595 suivante, si validée). Positions déjà ouvertes : non touchées.
+
+## v4.596 — AutoZone : pas d'ordre sur une fenêtre de faible amplitude (minimum 6 ATR)
+- **Changement de règle (paper, demandé le 21/11)** : `ZONEORD_REC_MIN_RANGE_ATR` passe de 3,0 à 6,0 (hauteur minimale de la fenêtre récente, en ATR 15 min). Une fenêtre plus basse ne donne plus d'ordre sur sommet / base ; le motif « fenêtre … trop étroite » s'affiche déjà dans le diagnostic.
+- **Justification (exploratoire, à confirmer)** : 363 trades AutoZone clos au 30/10 (fenêtre connue) : fenêtre < 6 ATR : 126 trades, −7,47 $ (WR 48–52 % pour 61–64 % nécessaires) ; fenêtre ≥ 6 ATR : 237 trades, +3,13 $. Seuil choisi sur ces mêmes données : réserve de sur-ajustement (les tranches 6–7 et 8+ ATR sont proches de zéro, la tranche 7–8 porte l'essentiel du gain).
+- **Effet attendu** : environ 35 % d'ordres en moins. Base de mesure : lecture à 100 trades après déploiement contre la base de 281 trades (WR 58,4 %, −0,011 $ par trade), en séparant l'effet des règles v4.587 / v4.588.
+- Si un réglage enregistré existe déjà pour cette clé dans l'interface, il prévaut sur la nouvelle valeur par défaut.
+
+## v4.597 — ZigZag M5 / M15 / H1 (observation seule, aucun ordre ni règle modifié)
+- **Module indépendant des trades (ajouté avant déploiement, demandé le 22/11)** : `_zz_step` (scalp_crypto.py) calcule le ZigZag M5 / M15 / H1 de CHAQUE actif suivi, à chaque bougie M5 clôturée (cache de bougies, aucune requête réseau), à côté du journal de liquidité. Réglage `SCALP_ZZ_JOURNAL_ON` (1 = actif).
+- **Journal des pivots confirmés** (M15 et H1 ; M5 en état seul, trop de bruit) : chaque NOUVEAU pivot confirmé est inscrit à la bougie de confirmation (prix, pivot, structure hh/lh et hl/ll, amplitude du segment précédent, retracement, tendance H1). Le premier passage après démarrage n'inscrit rien (le pivot déjà confirmé n'est pas un événement). 2 000 événements conservés.
+- **Évaluation** (toutes les 2 min, 3 événements par passage, mêmes bougies 5 min que les autres journaux) : rendement à 15 / 30 / 60 min DANS LE SENS DU RETOURNEMENT (après un sommet : vente ; après un creux : achat), maximum favorable / adverse, net à 60 min après frais 0,09 %. Groupes : tous, sommets, creux, structure qui confirme le retournement (sommet plus bas / creux plus haut), structure à contre-sens (sommet plus haut / creux plus bas), par horizon.
+- **Interface** : carte « ZIGZAG : STRUCTURE ET PIVOTS CONFIRMÉS » (état par actif et horizon : segment, structure, retracement ; tableau de résultats ; CSV « pivots ZigZag »). API : `/api/scalp/zz_events`.
+- **Ensuite (non fait, à décider sur les chiffres)** : usage comme critère pour Swing (long et short), signal pour les ranges d'AutoZone, filtre du Scalp.
+- **Aide à l'alignement (demandé le 22/11, aucun blocage)** : `zigzag_align` (mtf_analysis.py) donne un verdict ok / attention / aberration avec ses raisons, pour un trade dans un sens donné. Seuils fixés d'avance, jamais ajustés après coup. Suivi de tendance (continuation, cassure) : aberration si la structure M15 est entièrement contre le sens (sommets ET creux) et que le segment M15 va contre le sens ; attention si la structure M15 est entièrement contre le sens, ou partiellement avec un segment contraire, ou si la structure H1 est entièrement contre, ou si l'entrée poursuit un segment déjà étendu (retracement < 25 %, amplitude ≥ 1,5 fois le segment précédent). Rebond (le segment contraire est voulu) : aberration seulement si les structures M15 ET H1 sont entièrement contre le rebond ; attention si l'une l'est.
+- **Où** : carte ZigZag (colonnes Achat / Vente par actif : verdict rebond · verdict suivi) ; chaque trade Scalp (`zza`) et chaque ordre AutoZone au déclenchement (`zza_fire`) enregistre son verdict ; CSV d'historique : colonnes `zz_alignement` et `zz_raisons`. Lecture prévue : résultat net par verdict (ok / attention / aberration) après 100 trades par catégorie ; le verdict ne bloque rien tant que ce n'est pas validé.
+- **Export de bougies, lecture seule (demandé le 22/11)** : route `/api/candles/export` (actifs séparés par des virgules, 12 au plus ; unités 5m / 15m / 1h / 4h / 1d ; 1 à 400 jours ; 120 000 lignes au plus ; bougies clôturées uniquement, la bougie en cours est exclue) et carte « EXPORT DE BOUGIES » dans l'onglet Scalp (bouton « CSV bougies »). Aucun ordre, aucune règle. But : rejouer le journal Swing (986 signaux) avec l'ordre exact des mouvements (stop ou objectif d'abord), tester les géométries de stop / objectif et le Swing Short sur des périodes hors baisse. Limite connue de l'API Hyperliquid : environ 5 000 bougies récentes par requête (≈ 200 jours en 1 h).
+- **Mesure rattachée aux trades (première partie de la v4.597)** :
+- **Demandé le 22/11** (en attendant des informations sur « Titan AI »). Nouvelle lecture `zigzag_features` / `zigzag_obs` (mtf_analysis.py) : ZigZag sur bougies CLÔTURÉES, déviation 2 ATR ; un pivot n'est confirmé que lorsque le prix s'est éloigné de 2 ATR de l'extrême candidat : le segment en cours n'est jamais un pivot (aucune donnée future, aucun redessin).
+- **Mesures par horizon (M5, M15, H1)**, attachées à chaque trade Scalp (`zz`) et à chaque ordre AutoZone au déclenchement (`zz_fire`), cache de bougies uniquement, aucune requête réseau, jamais bloquant : `n` (pivots confirmés), `last` (H sommet / L creux), `dist_pct` (distance signée du prix au dernier pivot), `age` (bougies depuis ce pivot), `leg` (sens du segment en cours), `leg_pct` (amplitude du segment), `retr_pct` (part reprise), `prev_pct` (amplitude du dernier segment confirmé), `hs` (hh / lh : deux derniers sommets), `ls` (hl / ll : deux derniers creux).
+- **CSV d'historique** : 30 colonnes ajoutées à la fin (`zz_m5_n` … `zz_h1_ls`), après `tend_m5` (vides pour les trades antérieurs).
+- **Lecture prévue** : après quelques centaines de trades, comparer résultat par trade selon la structure (hh/hl contre lh/ll), la distance au dernier pivot et le retracement ; ne devient un critère qu'après confirmation sur de nouvelles données.
+- Test sur série synthétique : segments reconnus, nombre de pivots stable quand on retire les dernières bougies.
+
+## v4.598 — Structure cassée validée à la clôture M5 (modes top-down) + libellé du suivi
+- **Changement de règle (demandé le 21/11 ; paper et live, stop dur inchangé)** : pour les positions top-down (Swing zone, Tendance zone…), la sortie « STRUCTURE CASSEE (zone top-down) » n'est plus déclenchée par une simple mèche. Elle exige la **clôture d'une bougie M5** au-delà de la borne de zone (sous la borne pour un long, au-dessus pour un short), bougie clôturée **après** l'ouverture de la position. Le **stop dur reste actif en continu** (un gap ou une chute rapide ferme au stop). Réglage : `MTF_ZONE_BREAK_ON_M5_CLOSE` (1 = clôture M5, défaut ; 0 = ancien comportement intra-bougie). Sans bougie M5 disponible, retour à l'ancien comportement (jamais de position sans cette sortie). Les bougies M5 des actifs tenus sont rechargées à chaque cycle (`_refresh_held_mtf_data`).
+- **Mesure** : comparer, avant/après, la raison de sortie « STRUCTURE CASSEE » (nombre, PnL moyen) et le nombre de sorties au stop dur ; lecture à 30 trades concernés.
+- **Libellé** : la boîte d'export « Suivi Spot-Accum / Accumulation / Funding / Forex » s'appelle désormais « Suivi des trades (tous les modes sauf Scalp et AutoZone) » (elle contient aussi Swing Support, Swing Forex, Tendance, Scalp Forex et Manuel).
+- **Swing Short : non inclus.** Le rejeu sur bougies 1 h (986 signaux, 07→29/10) montre que le short miroir est positif (+0,5 %/trade à stop 2,5 % / objectif 2 %, hasard +0,25 %) sur des signaux dont la tendance n'est jamais baissière : la condition « H1 et BTC baissiers » proposée n'a pas été testée. Le module Swing Support est entièrement bâti sur le support long ; un short demande un module distinct (zone de résistance, invalidation, gestion).
+
+## v4.599 — Flux acheteur/vendeur joint à la liquidité (observation seule, aucun ordre, aucune règle modifiée) — 24/11/2026
+- **Demande** : combiner la liquidité avec le flux des acheteurs et des vendeurs pour comprendre le signal à venir, et préparer un stop qui tienne compte de la volatilité du flux et de la liquidité (décision après données).
+- **Lecteur de flux en mémoire** (`flow_recorder.py`) : les 30 dernières tranches de 5 min (150 min) par actif sont gardées en mémoire ; `features(coin, fin)` donne, AVANT un instant, la part d'achats agressifs (a5/a15/a30, 0,5 = équilibre), le nombre de transactions (n15), l'écart achats−ventes en USD (net15), celui des gros ordres (big15), l'instabilité du flux (v30 = écart-type de la part d'achats par tranche sur 30 min) et la plus grosse transaction (m30) ; `after(coin, début)` donne a/net/big sur 15, 30 et 60 min APRÈS. Une tranche inclut la tranche en cours.
+- **Branché sur** : (1) chaque rupture de liquidité M5 (`flx` = flux avant la clôture de la bougie de rupture ; `flx_ap` = flux des 15/30/60 min suivantes, ajouté à l'évaluation, vide si l'historique en mémoire a été perdu par un redémarrage) ; (2) chaque trade Scalp (`scalp.flx` à l'ouverture) ; (3) chaque signal refusé (`flx`).
+- **Exports CSV** : colonnes `flux_avant_*` ajoutées au CSV des trades (Scalp), au CSV des ruptures (plus `flux_apres_*`) et au CSV des signaux refusés. Les colonnes de liquidité (`liq_m5_*`, `liq_m15_*`, distance au niveau) sont déjà dans les trades.
+- **Réglage** : `SCALP_FLUX_JOURNAL_ON` (1 = enregistre, 0 = arrêté). Aucun effet sur les décisions.
+- **À mesurer** (≥ 100 événements par groupe, sur plusieurs jours) : après une rupture, le sens du flux (confirmé / contraire) change-t-il le rendement à 15/30/60 min ? Quelle largeur de stop aurait suffi (mouvement adverse maximal) selon le flux et la distance à la liquidité ? Ces réponses décideront d'un éventuel stop dynamique ; rien n'est modifié ici.
+
+## v4.600 — Journal de l'état de la rafale (observation seule, aucun ordre, aucune règle modifiée) — 29/11/2026
+- **Pourquoi** : sur 145 trades Scalp (20 → 29/11), les 32 rafales (même sens, ouvertures à moins de 2 min d'écart) rapportent +8,1 $ alors que les trades isolés perdent −6,9 $, mais le résultat dépend du marché (panier déjà étendu de plus de 1 % : −4,7 $ contre +12,8 $ ailleurs, stable sur les deux moitiés ; BTC dans le sens : +9,1 $ contre −1,0 $, moins stable). Pour décider un jour d'augmenter ou de réduire les positions simultanées, il manque l'état du premier trade au moment où les suivants s'ouvrent : il n'était pas enregistré.
+- **Ajouté** : à chaque ouverture Scalp, le bot garde `scalp.raf` = état des positions Scalp déjà ouvertes DANS LE MÊME SENS (même mode, autre actif) : `n` (nombre, y compris celles en cours d'ouverture), `n120` (ouvertes depuis moins de 2 min = même rafale), `age_lead_s` (âge de la plus ancienne), `pnl_lead_pct` (gain en % du prix de la plus ancienne, signé selon le sens), `pnl_moy_pct`, `pnl_min_pct`, `n_gain`, `n_perte`. Mesuré AVANT l'ouverture ; vide ou `n` = 0 pour un trade isolé.
+- **Export CSV** (Scalp, trades) : 8 colonnes `rafale_n`, `rafale_n120`, `rafale_age_lead_s`, `rafale_pnl_lead_pct`, `rafale_pnl_moy_pct`, `rafale_pnl_min_pct`, `rafale_n_gain`, `rafale_n_perte`, après les colonnes `flux_avant_*`.
+- **Réglage** : `SCALP_RAFALE_JOURNAL_ON` (1 = enregistre, 0 = arrêté). Aucun effet sur les décisions, aucune lecture réseau (valeurs déjà en mémoire).
+- **À mesurer** (≥ 30 rafales de plus, avec des longs et pas seulement des shorts) : le gain du premier trade (`rafale_pnl_lead_pct`) quelques minutes après l'ouverture prédit-il le résultat des suivants ? Combiné au critère « panier étendu de plus de 1 % » (colonne `panier_2h_pct`), permet-il de fixer un nombre de positions simultanées selon la confiance ? Rien n'est modifié ici ; la règle ne sera proposée qu'avec ton accord, après ces données.
+
+## v4.601 — Filtre « tendance H1 forte + marge suffisante » (Scalp, paper et live) — 30/11/2026
+- **Pourquoi** : analyse de 145 trades Scalp (20 → 29/11). Les trades pris quand la tendance H1 est faible perdent (60 trades, −7,4 $), ceux pris en tendance H1 forte gagnent (60 trades, +10,3 $) ; avec moins de 1,3 % de marge avant la zone suivante : −6,2 $ (37 trades), au-dessus de 3,7 % : +10,8 $ (72). Le sens est le même sur les deux moitiés de la période. Variables mesurées en échantillon (une seule baisse de marché, 138 shorts sur 145) : à CONFIRMER sur de nouvelles données.
+- **Règle** (une seule, appliquée après le filtre pente/ascenseur, pour tous les types de signal Scalp crypto, identique en paper et en live) : le bot refuse l'entrée si (1) la marge avant la zone suivante est inférieure à `SCALP_H1STRONG_ROOM` (1,3 %) ou (2) moins de `SCALP_H1STRONG_MIN` (2) signaux de tendance H1 forte sur 3 dans le sens du trade : pente H1 36 h ≥ `SCALP_H1STRONG_SLOPE` (0,113 %/h) ; prix à ≥ `SCALP_H1STRONG_CLOUD` (3,868 %) du nuage Ichimoku H1, du bon côté ; Chikou H1 ≥ `SCALP_H1STRONG_CHIKOU` (3,39 %), du bon côté. Pour un long, les signes sont inversés (pente haussière, prix au-dessus du nuage…).
+- **Sécurité** : si moins de 2 des 3 signaux sont calculables (bougies H1 pas en cache), l'entrée n'est PAS refusée. Le refus apparaît dans le journal des événements (« tendance H1 pas assez forte… » ou « place avant la zone suivante… ») ; quand l'entrée est acceptée, la colonne `regles_asc` du CSV contient « tendance H1 : n/3 signaux forts (…) ».
+- **Réglage** : `SCALP_H1STRONG_ON` (1 = actif, 0 = coupe le filtre) ; `SCALP_H1STRONG_MIN`, `_SLOPE`, `_CLOUD`, `_CHIKOU`, `_ROOM`. Les seuils sont les médianes observées : ne pas les ajuster avant la mesure.
+- **Rejeu sur les 145 trades** (optimiste : seuils tirés des mêmes données) : 61 trades gardés (+9,4 $), 84 refusés (−8,2 $) ; mais en 2ᵉ moitié, les 13 trades gardés font −0,2 $ : le filtre évite des pertes, il ne crée pas de gain à lui seul.
+- **À mesurer** : 100 trades après cette version, comparés à la période précédente (145 trades, net +1,2 $, 0,008 $ par trade) : le net par trade s'améliore-t-il, et le nombre de refus (« tendance H1 » / « marge ») ? Un élargissement du stop (selon ATR M5) ne sera décidé qu'après cette mesure, pour ne pas mélanger deux effets ; il demande un rejeu sur bougies 5 min (export de la carte « EXPORT DE BOUGIES »).
+
+## v4.602 — Journal du contexte d'entrée pour Auto zone (observation seule, aucun ordre, aucune règle modifiée) — 30/11/2026
+- **Pourquoi** : l'export Auto zone (486 trades, 30/10 → 30/11, net −22,5 $) n'a pas les colonnes de contexte que le Scalp enregistre (pente H1, panier, efficacité, flux, positions déjà ouvertes) : 51 variables testées, aucune ne sépare gagnants et perdants. Le filtre « tendance H1 forte » de la v4.601 (Scalp seul) ne se transpose pas (2 signaux sur 2 : −2,9 $ sur 23 trades, instable par moitié). Sans ces colonnes, impossible de savoir pourquoi les ordres perdent.
+- **Ajouté** : au déclenchement d'un ordre sur zone, le bot garde dans l'ordre, sans requête réseau (bougies en cache) : `tq_fire` (efficacité BTC 1 h / 4 h, de l'actif, écart à la moyenne 1 h, panier 2 h / 4 h, pente H1 36 h, régularité, lignes inclinées, canal), `flx_fire` (flux acheteur/vendeur 5 / 15 / 30 min avant : a5, a15, a30, n15, net15, big15, v30, m30) et `raf_fire` (positions Auto zone déjà ouvertes dans le même sens : nombre, ouvertes depuis moins de 2 min, âge, gain du premier trade, gain moyen / minimal, nombre en gain / en perte).
+- **Export CSV** : les colonnes existantes `er_btc_*`, `er_actif_1h`, `ecart_moy_1h_pct`, `er_panier_*`, `panier_2h_pct`, `pente_*`, `lig_*`, `canal_pct`, `flux_avant_*`, `rafale_*` se remplissent maintenant aussi pour les ordres Auto zone (vides avant). Les anciens trades restent vides.
+- **Réglage** : `ZONEORD_JOURNAL_ON` (1 = enregistre, 0 = arrêté). Les journaux de flux (`SCALP_FLUX_JOURNAL_ON`) et de rafale (`SCALP_RAFALE_JOURNAL_ON`) s'appliquent aussi. Aucun effet sur les décisions.
+- **Fait utile déjà dans les données** : l'analyse « après stop » d'Auto zone montre qu'un stop 1,5 à 2 fois plus large n'aurait presque rien changé (sur 205 stops : −0,70 % à −0,74 % à 3 h contre −0,75 % réel) ; la moitié des stops reviennent à l'entrée en 3 h, 7 % atteignent l'objectif. Le stop n'est donc pas le levier d'Auto zone.
+- **À mesurer** (≥ 100 ordres avec ces colonnes) : la tendance H1, le panier, le flux ou l'état des ordres déjà ouverts séparent-ils les gagnants des perdants (moitiés de période, dépendance aux meilleurs trades) ? Longs / HYPE / nuit à revérifier. Rien n'est modifié ici.
+
+## v4.603 — Pause des journaux réseau après une limite de débit 429 (mesure seule, aucune règle de décision modifiée) — 01/12/2026
+- **Pourquoi** : l'erreur « refus fantôme : ClientError (429) » est la limite de débit de l'API Hyperliquid (via CloudFront). Les journaux qui lisent des bougies (suivi après sortie / après stop, refus suivis, ruptures de liquidité, ZigZag, refus fantômes, laboratoire) continuaient jusqu'à 12 demandes dans la même passe après le premier 429, et chaque échec comptait comme un essai : après 3 échecs, l'événement était abandonné pour toujours (donnée perdue à cause d'une simple limite temporaire).
+- **Changé** : au premier 429, tous ces journaux s'arrêtent pour 2 minutes (`RL_PAUSE_S` = 120 s, une seule lecture de bougies passe par `_candles_range`). L'échec n'est PAS compté, l'événement reste en attente et sera relu à la passe suivante ; aucune erreur n'est affichée pour un 429 (les autres erreurs, elles, sont comptées et affichées comme avant).
+- **Aucun effet** sur les ordres, les stops (suivi par tick) ni les filtres. Seul le nombre de demandes de bougies baisse après un 429.
+- **À vérifier** : l'erreur « refus fantôme » ne doit plus rester affichée ; la durée des cycles (24,9 s en moyenne avant) est à relire après quelques heures pour voir si elle change (les journaux tournent hors du cycle, donc l'effet attendu est faible).
+
+## v4.604 — Journal « tendance H1 sur 6 / 12 / 24 h » et « déplacement des 30 dernières minutes » (observation seule, aucune règle modifiée) — 01/12/2026
+- **Pourquoi** : la pente H1 du filtre v4.601 est mesurée sur 36 h ; elle peut cacher un retournement des 6 à 24 dernières heures. Et on ne sait pas encore si entrer en pleine accélération (grosse bougie 5 min dans le sens du trade) perd plus que entrer après un repli. Les colonnes existantes (36 h, efficacité 1 h / 4 h, Ichimoku M5 / M15 / H1) ne permettent pas de trancher.
+- **Ajouté** (Scalp et Auto zone, sans requête réseau : bougies en cache) : `pente_pct_6h`, `pente_pct_12h`, `pente_pct_24h` (pente de régression des clôtures H1, en % du prix par heure, bougie en cours exclue), `pente_r2_6h / 12h / 24h` (qualité de la tendance, 1 = droite), `mv30_pct` et `mv30_atr` (déplacement du prix sur les 30 dernières minutes, en % et en multiples d'ATR 5 min ; positif = hausse, négatif = baisse : à lire avec le sens du trade). 8 colonnes en fin de l'export CSV.
+- **Aucun effet** sur les décisions. Seuls les trades pris après cette version ont ces colonnes.
+- **À mesurer** (≥ 100 trades, comparaisons fixées d'avance) : les pentes 6 / 12 / 24 h séparent-elles mieux gagnants et perdants que la pente 36 h ? Les entrées avec un déplacement 30 min fort dans le sens du trade (mv30_atr × sens) perdent-elles plus que les autres ? Par moitié de période, dépendance aux meilleurs trades ; 4 comparaisons testées : un résultat isolé reste à confirmer sur de nouvelles données.
+
+## v4.605 — Diagnostic des coûts Railway : trafic sortant, mémoire, durée par actif (mesure seule, aucune règle modifiée) — 01/12/2026
+- **Pourquoi** : la facture Railway estimée est de 18,55 $ (7,50 $ d'usage au 01/12, dont 6,87 $ pour HyperBot). Les courbes montrent : CPU continu ≈ 0,4–0,6 vCPU (cycles de 25–31 s), RAM qui monte par paliers jusqu'à ≈ 2,2 Go puis retombe à zéro (redémarrage), trafic sortant passé d'environ 3 à 23 Go sur la dernière partie de la période. Le « pic 471 Mo » de la fenêtre d'état est relevé juste après un redémarrage, il ne reflète pas ce que Railway facture.
+- **Ajouté** (fenêtre « Version et statut du serveur », uniquement lecture) :
+  - **Trafic sortant** : octets envoyés par route HTTP depuis le démarrage (total, Mo par heure, routes les plus lourdes avec nombre d'appels et taille moyenne). Compteur ASGI pur, il ne modifie aucune réponse. Il ne compte pas les appels du bot vers Hyperliquid (petits) ni les WebSocket.
+  - **Mémoire** : mémoire actuelle du processus et plus gros postes (listes et caches du bot, du Scalp, du manuel, des ordres sur zone), taille ESTIMÉE par échantillonnage (ordre de grandeur, calcul mis en cache 2 min).
+  - **Analyse des actifs** : durée moyenne par actif (moyenne mobile) : les 5 plus lents, le total par cycle, la part des 5 plus lents.
+- **Aucun effet** sur les décisions, les stops, les filtres ni les journaux.
+- **À lire après quelques heures** : (1) quelle route pèse le plus (hypothèse à vérifier : `/api/manual/state` interrogée toutes les 4 s par la page) ; (2) quels postes grossissent en mémoire (relever à 1 h, 3 h, 6 h) ; (3) si l'analyse des actifs est dominée par quelques actifs ou répartie. Ensuite, avec accord : compression des réponses, plafonds sur les listes qui grossissent, allègement de l'analyse.
+
+## v4.606 — Les refus du filtre « tendance H1 forte + marge » (v4.601) entrent dans le journal des refus (observation seule, aucune règle modifiée) — 03/12/2026
+- **Pourquoi** : le journal des refus (test fantôme à 15 / 30 / 60 min) ne contenait pas les refus du filtre v4.601 (« tendance H1 pas assez forte », « place avant la zone suivante »). Impossible donc de savoir ce que le filtre évite : on ne pouvait le juger que par rejeu sur des trades déjà ouverts, qui ne montre pas les signaux refusés.
+- **Ajouté** : deux codes dans le journal des refus, `h1strong` (tendance H1 pas assez forte) et `room` (marge insuffisante avant la zone suivante). Chaque refus est enregistré une fois par 15 min et par actif et sens (comme les autres codes), avec le suivi du prix à 15 / 30 / 60 min, le résultat qu'aurait donné le plan stop / objectif standard, et les descripteurs de régime. Ils apparaissent dans la carte du journal des refus et dans le CSV « CSV refusés » (colonne `filtre` = `h1strong` ou `room`).
+- **Aucun effet** sur les décisions : le refus est identique à avant, seule son inscription s'ajoute (désactivable avec `SCALP_REFUS_JOURNAL_ON` = 0, comme les autres codes).
+- **Limites** : le journal garde les 2 000 derniers événements ; seuls les refus après cette version sont inscrits. Les refus « ascenseur / pente » (v4.490), « marché non confirmé », « veto H4 » et « panier / poursuite » dans la continuation ne sont pas tous inscrits : à voir si on veut les ajouter.
+- **À mesurer** (≈ 100 refus par code, comptés par vague d'actifs refusés au même moment) : les signaux refusés par `h1strong` et `room` auraient-ils été gagnants ou perdants (`resultat %` net des frais) ? Si les refusés perdent nettement, le filtre est utile ; s'ils gagnent autant que les entrées prises, il coûte des gains.
+
+## v4.607 — Contexte « gagnants récents » et tranche d'heures dynamique (mesure seule)
+- **Aucune décision de trading modifiée.** Le CSV d'historique gagne 9 colonnes `ctx_*`, calculées dans la page à l'export et de façon causale (seules les données antérieures à l'ouverture du trade sont utilisées), pour les trades Auto zone :
+  - `ctx_prof_n`, `ctx_prof_atr15`, `ctx_prof_rr` : nombre (≥ 5 requis) et médianes ATR15 de zone / rapport gain-risque des trades gagnants clos dans les 24 h précédentes (le « profil du jour »).
+  - `ctx_atr15_ratio`, `ctx_prof_ok` : ATR15 de zone du trade rapporté à la médiane du profil ; `oui` si ≥ 1.
+  - `ctx_h_bloc`, `ctx_h_n`, `ctx_h_net`, `ctx_h_faible` : tranche de 4 h (heure locale), nombre et net des 50 derniers trades clos de la même tranche ; `faible` = `oui` si au moins 10 trades et net négatif.
+- Hypothèses fixées avant mesure : `ctx_prof_ok=oui` meilleur que `non` ; `ctx_h_faible=oui` pire que `non`. À confirmer sur ≥ 40 nouveaux trades, comptés par vague, avant tout filtre.
+- `BOT_VERSION` et `UI_VERSION` = 4.607.
+
+## v4.608 — Stop Scalp plafonné à 0,60 % au lieu de 0,30 % (taille inchangée)
+- **Un seul changement :** `SCALP_SL_CAP_PCT` 0,30 → 0,60. Le stop adaptatif à la volatilité (1,5 ATR 5 min, v4.511/v4.569) n'est plus écrasé par le plafond de 0,30 % ; la taille (90 $ notionnel) reste la même, donc la perte maximale par trade augmente (jusqu'à environ 0,54 $ contre 0,27 $ hors saut de prix). Objectif, filtres et reste inchangés.
+- **Pourquoi :** sur 103 trades (03–05/12), 44 sortent en stop (−20,71 $) ; pour 35 d'entre eux, le suivi après sortie montre qu'un stop ×2 sur 3 h aurait donné −5,6 % au lieu de −14,1 % (en % du prix, sans frais), mais seulement 6 vagues sur 17 sont meilleures : gain concentré, exploratoire.
+- **À mesurer :** ≥ 100 trades, comptés par vague, avant de conclure ; pas de passage en réel avant confirmation. Les colonnes `stop_h*` du CSV (×1,5 / ×2 du stop réel) permettent de comparer.
+- Si `SCALP_SL_CAP_PCT` est enregistré dans les réglages (base), il garde son ancienne valeur : vérifier qu'il affiche 0.6 après déploiement.
+- `BOT_VERSION` et `UI_VERSION` = 4.608.
+- `db.py` : au démarrage, un éventuel réglage enregistré `SCALP_SL_CAP_PCT = 0.3` est supprimé pour que le nouveau défaut 0.6 s'applique.
+
+## v4.609 — Sortie d'hésitation pour Auto zone (paper)
+- **Un seul changement :** un trade Auto zone ouvert depuis au moins **15 min**, qui n'a **jamais gagné 0,15 %** et **recule d'au moins 0,15 %**, est fermé (motif `HESITATION (manuel)`). Réglages : `ZONEORD_HES_ON` (1), `ZONEORD_HES_MIN` (15), `ZONEORD_HES_PEAK_PCT` (0,15), `ZONEORD_HES_DROP_PCT` (0,15). Scalp inchangé (il a déjà sa sortie « sans progrès »).
+- **Pourquoi (exploratoire) :** rejeu sur bougies M5 de 189 trades Auto zone (17 j) : 44 coupés (33 perdants, 11 gagnants de gain moyen 0,19 $ contre 0,35 $), Δ net +1,65 $, positif dans les deux moitiés ; 24 combinaisons testées, 8 positives, donc une part de hasard possible. Choix assumé : accepter de perdre ~10 % des gagnants pour assainir les résultats.
+- **À mesurer :** ≥ 100 trades Auto zone, comptés par vague ; comparer le résultat des trades sortis par `HESITATION` à ce qu'aurait donné le stop initial (colonnes `stop_h*`). Si l'écart est négatif, `ZONEORD_HES_ON=0`.
+- `BOT_VERSION` et `UI_VERSION` = 4.609.
+
+## v4.610 — Contexte par actif (mesure seule, Paper et Live)
+- **Aucune décision modifiée.** Le CSV d'historique gagne 3 colonnes (Auto zone) : `ctx_actif_n`, `ctx_actif_net`, `ctx_actif_faible` = nombre et net des 30 derniers trades Auto zone clos du même actif avant l'ouverture du trade ; `faible = oui` si au moins 10 trades et net négatif. Même calcul pour les trades Paper et Live (les ordres sur zone partagent le même moteur).
+- Hypothèse fixée avant mesure : `ctx_actif_faible = oui` pire que `non` (HYPE −10,82 $ sur 109 trades, SUI +4,58 $ sur 116 dans l'historique). À confirmer sur ≥ 40 nouveaux trades, comptés par vague, avant tout filtre.
+- Principe de développement : toute évolution s'applique aux deux modes (Paper et Live) en même temps ; les ordres sur zone partagent le moteur, `ZONEORD_LIVE` ne fait que changer le mode d'exécution.
+- `BOT_VERSION` et `UI_VERSION` = 4.610.
+
+## v4.611 — Objectif Scalp proportionnel au stop (Paper et Live)
+- **Un seul changement :** `SCALP_TP_RR` = 2,0. L'objectif devient `max(objectif actuel, 2 × stop final)` après le plafond de stop (v4.608). L'armement du suiveur complémentaire (`SCALP_TTP_ARM_PCT`) est relevé au même niveau pour ne pas sortir avant l'objectif ; les suiveurs (0,2 %) ne changent pas. L'objectif ne diminue jamais ; `SCALP_TP_RR = 0` rétablit l'ancien comportement. Mode oscillation et signaux « principes » inchangés. Même code pour Paper et Live.
+- **Pourquoi (exploratoire) :** rejeu M5 sur 45 trades Scalp (03–05/12) avec un cadre unique stop 1,5 ATR5 / objectif 3 ATR5 : +28,11 $ contre +9,40 $ réel, 16 combinaisons sur 16 positives ; mais rejeu sans glissement, 3 jours, shorts surtout, ~15 vagues.
+- **Effet attendu :** stop 0,3 % → objectif inchangé (0,6 %) ; stop 0,5 % → 1,0 % ; stop 0,6 % → 1,2 %. Visible dans `regles_asc` (« objectif relevé … »).
+- **À mesurer :** ≥ 100 trades après v4.611, par vague ; comparer avec v4.608. Annulation : `SCALP_TP_RR = 0`.
+- `BOT_VERSION` et `UI_VERSION` = 4.611.
+
+## v4.612 — Ordres sur zone : pas d'entrée contre la tendance H1 de BTC (Paper et Live)
+- **Un seul changement :** un ordre sur zone (long ou short) n'est plus programmé si le dernier cours de clôture H1 de BTC est du mauvais côté de sa moyenne exponentielle 20 H1 (long avec BTC sous sa moyenne, short avec BTC au-dessus) ; un ordre déjà programmé est annulé si BTC passe contre lui. Réglage `ZONEORD_BTC_ON` (1 ; 0 = désactivé). La règle s'applique à tous les actifs, BTC compris (sa propre tendance H1). Même code en Paper et en Live. Refus visibles dans la ligne de diagnostic de chaque actif et dans le journal du bot (une ligne par actif et sens, au plus toutes les 30 min).
+- **Pourquoi (exploratoire) :** sur 183 trades Auto zone (17 jours de bougies BTC), les trades contre BTC : −9,19 $ sur 53 (40 % de gagnants) ; avec BTC : +3,14 $ sur 130 (63 %) ; longs contre BTC : 3 gagnants sur 13. Un seul critère sur deux testés séparait (le mouvement BTC 4 h ne séparait pas) ; période courte, surtout baissière.
+- **À mesurer :** ≥ 40 nouveaux trades Auto zone et nombre de refus ; si les trades évités auraient été gagnants (comparaison avec les trades contre BTC pris avant), désactiver. Pas de suivi fantôme des refus dans cette version.
+- `BOT_VERSION` et `UI_VERSION` = 4.612.
+
+## v4.613 — Ordres sur zone : « mode tendance » quand H1, H4 et Daily sont alignées (Paper et Live, miroir long/short)
+- **Un seul changement, exploratoire (go de l'utilisateur : « dans ce cas exceptionnel on explore ») :** si, au moment de programmer un ordre sur zone, la dernière clôture H1, H4 et Daily est du même côté de sa moyenne exponentielle (20 en H1 et H4, 5 en Daily) que le sens de l'ordre (short : les trois sous leur moyenne ; long : les trois au-dessus, règle miroir), l'ordre passe en **mode tendance** : stop `ZONEORD_TREND_SL_PCT` = 2,0 % (au moins), objectif `ZONEORD_TREND_TP_PCT` = 6 %, verrou dès `ZONEORD_TREND_LOCK_ARM` = +1,5 % garantissant `ZONEORD_TREND_LOCK_FRAC` = 50 % du pic, durée maximale `ZONEORD_TREND_HOLD_H` = 24 h, **sans sortie d'hésitation** (v4.609). Hors de ce cas, rien ne change. Annulation : `ZONEORD_TREND_ON = 0`.
+- Taille inchangée (60 $ de notionnel ×3) : le risque par trade en mode tendance est donc ~3 fois plus grand (stop 2 % ≈ 1,20 $ avant frais, contre ~0,36 $ à 0,6 %).
+- **Pourquoi (exploratoire, à confirmer) :** rejeu M5 sur 17 jours, 12 actifs, ~2 000 shorts simulés H1+H4+D1 baissiers : réglage actuel −0,01 % par trade ; stop 2 % / verrou 1,5 %/50 % / 24 h : +0,58 % ; positif dans les deux moitiés. **Réserve majeure :** période baissière ; les shorts non alignés gagnent aussi (+0,40 %) et les longs « alignés » perdent avec les mêmes réglages (−0,7 % à −1,1 %) : la dérive du marché explique l'essentiel. La règle miroir n'a pas été validée en marché haussier.
+- **À mesurer :** colonne CSV `mode_tendance` = oui ; ≥ 40 trades en mode tendance, comptés par vague, par sens et par régime de marché ; comparer au résultat du réglage normal sur les mêmes conditions. Désactiver si les longs en mode tendance perdent.
+- `BOT_VERSION` et `UI_VERSION` = 4.613.
+
+## v4.614 — Ordres sur zone : 3 actifs de plus (Paper et Live)
+- **Un seul changement :** `ZONEORD_SYMBOLS` passe de BTC, ETH, HYPE, TAO, SUI à **+ SOL, LINK, AAVE** (8 actifs). Même moteur et mêmes règles pour les trois (filtre BTC v4.612, mode tendance v4.613) ; Paper et Live ensemble (`ZONEORD_LIVE` ne change que le mode d'exécution).
+- **Pourquoi (exploratoire) :** ces trois actifs ont un historique Daily suffisant, un suivi du flux et un écart achat/vente faible, et le mode tendance simulé sur 17 jours y est positif dans les deux moitiés (LINK +0,71 %, SOL +0,66 %, AAVE +0,33 % par trade). Écartés : NEAR (2e moitié négative), actifs sans historique Daily ou sans flux, écarts élevés (EIGEN, RENDER, WIF). Réserve : 17 jours de baisse ; HYPE (déjà présent) n'est pas positif avec ce réglage.
+- **À mesurer :** résultat par actif sur ≥ 40 trades pour les trois nouveaux, comptés par vague ; retirer un actif qui perd nettement. **Attention :** si une liste `ZONEORD_SYMBOLS` est déjà enregistrée dans la configuration du bot, elle prime sur ce défaut et doit être mise à jour.
+- `BOT_VERSION` et `UI_VERSION` = 4.614.
+
+## v4.615 — Performance : cliquer sur le résultat ouvre les trades, avec export CSV (Paper et Live)
+- **Un seul changement (interface, aucune règle de trading modifiée) :** dans l'onglet Performance, le montant net de chaque carte est cliquable (« 👁 voir les trades ») : une fenêtre liste les trades fermés comptés dans ce résultat (même filtre que la carte : depuis la réinitialisation des statistiques), du plus récent au plus ancien, avec un bouton **⬇ CSV** (séparateur `;`, virgule décimale, comme les autres exports).
+- Nouvelle lecture seule : `GET /api/strategy-performance/{mode}/trades` (colonnes : id, actif, sens, mode, ouverture, fermeture, entrée, sortie, taille, levier, pnl_brut, frais, net, pic_gain_pct, creux_pct, motif). La somme de la colonne `net` égale le montant de la carte.
+- Limite : ces cartes couvrent les modes historiques (Scalp Forex, Accumulation, Funding, Spot-Accum, Swing Support, Tendance) ; le Scalp crypto et Auto zone gardent leur export CSV détaillé dans l'historique.
+- `BOT_VERSION` et `UI_VERSION` = 4.615.
+
+## v4.616 — Tendance : point d'équilibre à 3 % puis suiveur serré armé à 8 % (Paper et Live)
+- **Un seul changement (go de l'utilisateur, option 2) :** deux paliers qui ne font que **rapprocher** le stop de Tendance (jamais l'éloigner) : (1) dès que le gain maximal atteint `TRENDF_BE_ARM_PCT` = **3 %** du prix, le stop remonte (long) / descend (short) au **prix d'entrée** ; (2) dès `TRENDF_TRAIL_ARM_PCT` = **8 %**, le stop suit le meilleur prix à `TRENDF_TRAIL_TOL_PCT` = **1 %** du prix d'entrée. Le stop suiveur existant (3 × ATR H4) reste en place ; le plus serré des stops s'applique. 0 désactive un palier. En Live, le stop natif Hyperliquid suit comme avant (mêmes pas minimaux).
+- Motif de sortie visible dans l'historique/CSV : `TENDANCE STOP PROTEGE (point d equilibre)` ou `TENDANCE STOP PROTEGE (suiveur serre)`.
+- **Pourquoi (exploratoire) :** rejeu M5 sur 25 trades Tendance (BTC, ETH, SUI, TAO ; shorts ; 7 semaines de baisse) : net réel +0,90 $ ; avec ces deux paliers +8,50 $ (+7,64 $ avec 0,30 % de glissement) ; gros gagnants (pic ≥ 8 %) +8,78 $ → +11,68 $ ; perdants −8,23 $ → −4,47 $. Un suiveur armé à 4 % / 1 % était moins bon (gros gagnants +4,82 $) et une garantie de 50 % du pic dès 3 % coupait les grands pics. **Réserves :** 25 trades, tous des shorts en marché baissier, réglage choisi après avoir regardé la grille ; non testé sur PAXG / xyz (pas de bougies M5).
+- **À mesurer :** ≥ 30 nouveaux trades Tendance (par sens, y compris des longs), comparés aux 44 trades précédents (+5,39 $) ; nombre de trades sortis par chaque palier et pic atteint ensuite par ces trades (ont-ils continué ?). Annulation : `TRENDF_BE_ARM_PCT = 0` et `TRENDF_TRAIL_ARM_PCT = 0`.
+- `BOT_VERSION` et `UI_VERSION` = 4.616.
+
+## v4.617 — Tendance : taille fixe 120 $ (marge 40 $ × levier 3) (Paper et Live)
+- **Un seul changement (demande explicite de l'utilisateur) :** `TRENDF_FIXED_NOTIONAL_USD` = **120** : chaque trade Tendance prend 120 $ de notionnel (marge 40 $ × levier 3), au lieu du dimensionnement par le risque (1 % du capital ÷ distance du stop, ≈ 18 $ de notionnel en pratique, plafonné à 60 $). 0 rétablit l'ancien calcul.
+- **Live :** la même taille s'applique, **bornée par `TRENDF_LIVE_MAX_NOTIONAL_USD` (15 $ par défaut, réglage de sécurité de l'utilisateur, non modifié)**. Tendance n'ouvre d'ordres réels que si `TRENDF_LIVE_ON = 1`. Pour que le Live reprenne les 120 $, l'utilisateur doit relever lui-même ce plafond.
+- **Ordre de grandeur du risque (même historique, ×6,5) :** 44 trades Tendance : net +5,39 $ → ≈ +35 $ ; pire trade −1,15 $ → ≈ −7,5 $ ; baisse maximale du cumul −4,21 $ → ≈ −27 $ ; pire jour −1,78 $ → ≈ −11,6 $. Avec 3 trades simultanés (`TRENDF_MAX_TRADES`), la marge engagée peut atteindre 120 $. Un stop initial de 6 % coûte 7,2 $.
+- **À mesurer :** résultat par trade et baisse maximale sur les 30 premiers trades à cette taille ; comparer le pourcentage de gain (indépendant de la taille) aux 44 trades précédents.
+- `BOT_VERSION` et `UI_VERSION` = 4.617.
+
+## v4.618 — Ordres sur zone, mode tendance : plus de « verrou du pic » à 80 % (Paper et Live)
+- **Un seul changement (go de l'utilisateur) :** pour les ordres en **mode tendance** (v4.613, colonne CSV `mode_tendance` = oui), le **verrou du pic** (v4.554 : garantit 80 % du pic dès +1 %) est désactivé (`ZONEORD_TREND_NO_PEAKLOCK` = 1 ; 0 = ancien comportement). Ces trades gardent le verrou propre au mode : 50 % du pic dès +1,5 %, stop 2 %, durée max 24 h. Tous les autres ordres (hors mode tendance, Scalp, etc.) sont inchangés.
+- **Pourquoi (exploratoire) :** le verrou à 80 % plafonnait le gain moyen (≈ +1,1 %) face à une perte moyenne de ≈ −2,1 % (rapport gain/perte 0,51, seuil de rentabilité 66 % de gagnants). Rejeu M5 sur 2 152 shorts alignés H1+H4+Daily (3 semaines) : verrou 50 % dès 1,5 % → gain moyen +1,71 %, rapport 0,80, net +0,505 % par trade contre +0,263 % (positif dans les deux moitiés : +0,668 / +0,343). Rejeu des 4 trades en mode tendance du 08/12 : +3,45 $ contre +0,93 $ (AAVE long #2811, pic 5,81 %, +3,55 $ au lieu de +0,85 $ ; ETH #2809 un peu moins : +0,73 $ au lieu de +0,91 $). **Réserves :** période surtout baissière ; les longs alignés perdent dans le test générique ; un seul trade porte l'écart des 4 trades réels ; ne s'applique pas au régime « sans tendance alignée » où le verrou serré était meilleur.
+- **À mesurer :** ≥ 40 trades en mode tendance : rapport gain/perte, pic atteint par les trades sortis par le verrou, comparaison au rejeu à 80 %. Annulation : `ZONEORD_TREND_NO_PEAKLOCK = 0`.
+- `BOT_VERSION` et `UI_VERSION` = 4.618.
+
+
+## v4.619 — Observation seule : bords de la zone et retour « +0,42 % puis −0,42 % » (aucune règle modifiée)
+
+Aucun comportement de trading ne change. Deux enregistrements sont ajoutés pour juger plus tard, sur de vrais trades, deux idées discutées le 09/12 :
+- **Stop au-delà du niveau (idée « 1,1 × la distance »)** : l'export CSV de l'historique gagne, **en fin de ligne** (aucune colonne existante ne bouge), `zone_bas`, `zone_haut`, `zone_dist_bord_pct` (distance de l'entrée au bord protecteur : bas pour un long, haut pour un short) et `zone_stop_a11_pct` (1,1 × cette distance). Il suffira de rejouer ces trades avec ce stop.
+- **Sortie « pic ≥ 0,42 % puis retour à −0,42 % »** : pour les ordres sur zone, le bot note la première fois où le trade a touché +0,42 % puis est revenu à −0,42 % : `rv042_retour_pct`, `rv042_pic_pct`, `rv042_min` (minutes depuis l'ouverture). Le trade n'est PAS coupé ; son résultat final se lit dans la colonne `net`. Rejeu 09/12 (190 trades) : seuil fragile (±0,30 % : −2,81 $, ±0,42 % : +1,54 $, ±0,60 % : ≈ 0) ; à confirmer sur ≥ 40 cas avant toute règle.
+
+Fichiers : `manual_trading.py` (bloc d'observation dans `_manage`), `index_src.html` / `index.html` (colonnes CSV, UI 4.619), `bot_engine.py` (BOT_VERSION 4.619).
+
+## v4.620 — Mode tendance : réglages visibles dans « Réglages avancés » + verrou à partir de +2,0 %
+
+- **Verrou du mode tendance : activation à +2,0 % au lieu de +1,5 %** (`ZONEORD_TREND_LOCK_ARM`, garantie de 50 % du gain maximal inchangée). Rejeu 18/11–08/12 (2 974 entrées alignées H1/H4/D1, stop 2 %, objectif 6 %, 24 h) : +0,42 % par trade contre +0,34 % (1,5 %), positif dans les deux moitiés ; gain moyen 2,11 contre 1,57, perte moyenne inchangée ; taux de gagnants 60 % contre 67 %. Exploratoire (fenêtre baissière, 81 % de shorts) : à juger sur ≥ 40 trades en mode tendance, longs et shorts séparés. Référence avant le changement : 10 trades, −1,60 $, 60 % de gagnants.
+- **Correction** : les réglages `ZONEORD_TREND_*` n'étaient pas dans la liste des réglages avancés (donc non modifiables depuis l'interface). Ils y sont maintenant, avec bornes : `ZONEORD_TREND_ON`, `_SL_PCT`, `_TP_PCT`, `_LOCK_ARM`, `_LOCK_FRAC`, `_HOLD_H`, `_NO_PEAKLOCK`.
+
+Fichiers : `api.py` (réglages + validation), `zone_orders.py` (défaut 2,0), `bot_engine.py` (BOT_VERSION 4.620), `index_src.html` / `index.html` (UI 4.620).
+
+## v4.621 — Tendance : gestion des positions fiabilisée + rattrapage sur bougies (aucune règle de trading modifiée)
+
+Constat (10/12) : trois positions Tendance paper (BTC, TAO, SUI) ouvertes le 07/12 à 09:01 sont restées figées depuis le 07/12 à 10:30 (pic et stop n'avaient plus été mis à jour : TAO à +6 % avec un stop encore à +4,2 % au-dessus de l'entrée), après des redémarrages. Les bougies 5 min montrent que les trois pics enregistrés datent de la même bougie.
+
+- **Protection par position** (`_manage_safe`) : dans la boucle des prix, une erreur levée par la gestion d'une position n'interrompt plus celle des autres ; elle est journalisée dans l'application (une fois par minute et par actif) et gardée sur la position (`manage_err`).
+- **Calcul du stop Tendance protégé** par un `try/except` : l'erreur est gardée (`trendf.err`) au lieu de bloquer en silence.
+- **Rattrapage (paper seulement, jamais sur un trade réel)** : si la gestion d'une position Tendance est en retard de plus de 3 minutes (ou si la position date d'avant la v4.621), le bot rejoue les bougies 5 min clôturées depuis la dernière gestion : meilleur prix, pic, suiveur, point d'équilibre, suiveur serré. Dans une bougie, le stop connu AVANT la bougie est testé d'abord ; le stop n'est mis à jour qu'à partir de la bougie suivante. Si le stop a été touché pendant l'interruption, la position est fermée au prix du stop, motif « … (rattrapage, stop touché le jj/mm hh:mm) ». Une tentative au plus toutes les 5 minutes par position. Les trades fermés ainsi sont à compter à part dans l'analyse.
+- **Carte Tendance** : ligne « ⚙ géré il y a X », palier de protection (point d'équilibre ou suiveur serré), « rattrapé sur les bougies » et erreur éventuelle, en rouge si la gestion a plus de 3 minutes de retard. Champs ajoutés à `/api/trend/status` : `managed_ago_s`, `lock_stage`, `best`, `err`, `catchup`, `catchup_note`.
+
+Tests : rattrapage sur 4 scénarios simulés (descente sans retour, rebond touchant le stop d'équilibre, rebond sans toucher, stop initial touché) ; gestion d'un tick (pas de rattrapage si la gestion est à jour ; erreur de calcul capturée).
+
+Fichiers : `bot_engine.py` (BOT_VERSION 4.621), `api.py`, `index_src.html` / `index.html` (UI 4.621).
+
+## v4.622 — correctif de déploiement : `trend_follow.py` manquant (aucune règle modifiée)
+
+Cause des positions Tendance figées : la v4.616 a ajouté `lock_stops` dans `trend_follow.py`, mais ce fichier n'avait pas été déposé sur GitHub (il était resté dans INCHANGES). Chaque gestion Tendance levait `AttributeError: module 'trend_follow' has no attribute 'lock_stops'`, ce qui, sans protection par position (corrigée en v4.621), bloquait aussi les positions suivantes. La v4.621 a rendu l'erreur visible sur la carte.
+- `trend_follow.py` est dans A_DEPOSER_MODIFIES (obligatoire).
+- Alerte au démarrage (journal + console) si un module est plus ancien que `bot_engine.py` (`_check_modules`).
+
+## v4.623 — rattrapage Tendance : exécuté une fois par position (aucune règle modifiée)
+
+La v4.621 enregistrait l'heure de gestion avant le rattrapage ; l'erreur de `trend_follow.py` (v4.622) l'avait fait échouer et il n'était plus relancé (BTC restait ouverte avec un stop touché le 09/12). Désormais chaque position paper sans rattrapage réussi (`catchup_done`) est rejouée une fois depuis son meilleur prix enregistré, puis seulement en cas de retard > 3 min.
+
+## v4.624 — Tendance peut ouvrir en parallèle d'un autre mode (paper) — changement d'architecture, règles d'entrée inchangées
+
+Demande : PAXG était tenu par Swing FX, donc Tendance se refusait l'entrée (« actif déjà ouvert dans un autre mode »). En paper, on compare les modes sur un même actif.
+- Nouveau réglage `TRENDF_PARALLEL` (défaut 1, éditable dans « Réglages avancés »). Quand un autre mode tient l'emplacement principal de l'actif, Tendance ouvre dans l'emplacement séparé libre (`accum_states`, déjà géré partout : prix, sauvegarde/reprise, historique). Aucun autre mode n'est touché.
+- Garde-fous : jamais pour les actifs `xyz:` (leur flux n'est pas lu pour cet emplacement), jamais si Tendance est en live (`TRENDF_LIVE_ON`), jamais si l'autre position est live, jamais deux positions Tendance sur le même actif, pause de sortie lue sur les deux emplacements. Si les deux emplacements sont pris, refus comme avant.
+- La carte Tendance affiche « en parallèle de <mode> » (`parallel_with`), le journal une ligne d'information.
+- Les trades gardent leur mode (`strategy`) : la comparaison par mode sur un même actif se fait dans l'historique, à compter par vague, jugement à ≥ 40 trades.
+- Limite : un mode « Accumulation » sur le même actif ne pourrait pas ouvrir pendant que Tendance occupe l'emplacement séparé.
+
+Tests : logique d'occupation sur 7 cas simulés (Swing FX occupé → ouvre dans l'emplacement séparé ; réglage 0 ; autre position live ; xyz ; Tendance déjà ouverte ; deux emplacements pris ; rien). Le bot complet n'a pas été lancé.
+
+## v4.625 — Tendance : observation du contexte pendant les trades (MESURE SEULE, aucune règle modifiée)
+
+Question : un rebond contre un trade Tendance se distingue-t-il d'un vrai retournement ? Rejeu sur 200 jours de bougies H1 (BTC, ETH, TAO, SUI) : sortir ou verrouiller au retournement H1 après un pic ≥ 2 % coûte ≈ −0,05 %/trade, et les sorties « perte + retournement confirmé » (EMA20/50 H1, cassure 24 h) sont neutres (±0,03 %). Il manque le flux et le M5, sans historique : on les mesure.
+- Toutes les 30 s (hors flux WebSocket), pour chaque position Tendance ouverte, le contexte du point de vue du trade est noté à chaque changement (ou toutes les 15 min) : H1 et M5 (clôture du bon côté de l'EMA20 : pour / contre), H4 (pour / neutre / contre), flux de transactions (pour > +0,2, contre < −0,2), avec le gain et le pic du moment. Rien n'en dépend.
+- À la sortie, enregistré dans le journal Tendance : gain et pic au PREMIER passage « contre » de H1, M5, flux, H4 (`obs_h1_gain`, `obs_h1_pic`, …), le nombre d'observations et le détail horodaté (`obs_json`), exportés par « Journal CSV ». Nouvelles colonnes ajoutées à la base au démarrage.
+- À rejouer à ≥ 40 trades, par sens et par vague.
+
+Fichiers : `bot_engine.py` (BOT_VERSION 4.625), `db.py`, `api.py`, `index_src.html` / `index.html` (UI 4.625).
+
+## v4.626 — Tendance : état de synthèse D1 / H4 / H1 / M5 (MESURE SEULE, aucune règle modifiée)
+
+Chaque échelle est lue du point de vue du trade (D1 et H4 : pour / neutre / contre ; H1 et M5 : clôture du bon côté de l'EMA20, pour / contre). État calculé à chaque observation (30 s), fixé avant les mesures :
+- `sain` : tout pour · `rebond` : M5 contre, H1 pour · `etendu` : H1 et M5 contre (Daily et H4 pour) · `probable` : H4 pas pour, H1 et M5 contre · `confirme` : Daily plus pour, H4 et H1 contre · `mixte` : le reste · `inconnu` : donnée manquante.
+- Affiché sur la carte Tendance (« état : … »). Aucune sortie n'en dépend.
+- Journal CSV : gain et pic au premier passage dans `etendu`, `probable`, `confirme` (`obs_etat_*_gain`, `obs_etat_*_pic`), état à la sortie (`obs_etat_sortie`), et état à chaque ligne de `obs_json` (`et`, `d1`).
+- À analyser à ≥ 40 trades, par sens et par vague : résultat final selon l'état atteint, et ce qu'aurait valu une sortie ou un stop resserré à ce moment.
+
+Fichiers : `bot_engine.py` (BOT_VERSION 4.626), `db.py`, `api.py`, `index_src.html` / `index.html` (UI 4.626).
+
+## v4.627 — Onglet « TEST EN COURS » + observation du Scalp (mesure seule, aucune règle modifiée)
+
+- **Observation Scalp** : sur chaque trade Scalp, le gain à +2, +5, +10 et +15 min et le pic avec son heure (`scalp_obs.g2/g5/g10/g15`, `pk`, `pk_min`) sont enregistrés dans l'historique. Objectif : savoir si les trades qui ne progressent pas (44 % ne passent jamais +0,3 %, −267,7 $ sur 1 500) se reconnaissent assez tôt pour une sortie plus rapide. Rien n'en dépend.
+- **Onglet « 🧪 TEST EN COURS »** : tous les tests en cours (hypothèse fixée avant les résultats, référence, version et date de départ, avancement n / cible, net, % de gagnants, longs / shorts, statut « en cours » ou « prêt à juger ») avec un bouton **CSV des résultats concernés** par test. API : `GET /api/tests` et `GET /api/tests/{id}/csv`. Lecture seule.
+- Tests listés : Auto zone mode tendance (verrou +2 %, v4.620) · Auto zone zones / stop élargi / lecture A (v4.619) · Auto zone « +0,42 % puis −0,42 % » · Auto zone SOL, LINK, AAVE · Scalp +2/+5/+10/+15 min · Tendance protections actives (trades hérités marqués à part ; trades de rattrapage marqués) · Tendance état D1/H4/H1/M5 et flux (v4.625 / v4.626).
+- Pour ajouter un test : une entrée dans `_tests_registry()` (api.py).
+
+Fichiers : `manual_trading.py`, `bot_engine.py` (BOT_VERSION 4.627), `api.py`, `index_src.html` / `index.html` (UI 4.627).
+
+## v4.628 — Auto zone, mode tendance : verrou à 80 % du pic dès +4 % de prix (changement de règle, validé par Mathieu) + mesure du chemin
+
+- **Règle** : dans le mode tendance (H1, H4 et Daily alignés), le verrou garantit toujours 50 % du pic de prix dès +2 % ; une fois le pic de prix à **+4 %**, il garantit **80 %** du pic (le stop ne fait que monter / descendre). Réglages : `ZONEORD_TREND_LOCK2_ARM` (4,0 ; 0 = désactivé) et `ZONEORD_TREND_LOCK2_FRAC` (0,8), dans les réglages avancés. Marqueurs sur le trade : `lock2_active`, `lock2_at_pct`. Même règle en paper et en live (le live reste manuel).
+- **Raison** : rejeu exploratoire sur 200 jours de bougies H1 (BTC, ETH, TAO, SUI), 513 entrées simulées avec la géométrie du mode tendance (SL 2 %, TP 6 %, verrou 50 % dès +2 %, trailing 1 % après 24 h, coûts 0,19 %) : 50 % seul −0,075 %/trade ; 80 % dès +4 % −0,004 % (meilleur dans les deux moitiés de la période, longs et shorts) ; sur les 67 trades à pic ≥ 4 % : +3,47 → +4,02 %. Limites : bougies H1 (ordre intra-heure inconnu, le test favorise un peu les verrous serrés), entrées de substitution, 4 actifs. Le verrou à 80 % dès +2 % faisait encore mieux sur l'ensemble (+0,054 %) mais coupe les très gros trades : non retenu, à comparer plus tard.
+- **Mesure (aucun effet)** : pour chaque trade du mode tendance, `trend_obs` enregistre le gain à 1, 2, 4, 8, 12 et 24 h (`g1h`…`g24h`), le pic et son heure (`pk`, `pk_min`), le creux et son heure (`cr`, `cr_min`). Permet de rejouer 50 % / 65 % / 80 % et les armements +1 % / +1,5 % / +2 % sur les vrais trades.
+- **Onglet « TEST EN COURS »** : nouveau test « Auto zone — mode tendance : verrou à 80 % dès +4 % » (depuis v4.628, cible 40). Le test « mode tendance (verrou à +2 %) » est arrêté à la v4.628 pour ne pas mélanger les deux règles (comptage par vague).
+- Ce qui reste à juger : ≥ 40 trades en mode tendance (aujourd'hui 3 sous v4.620 + 3 en cours), dont ceux à pic ≥ 4 % (rares : 3 sur 559 trades Auto zone).
+
+Tests : py_compile OK ; simulation de `_manage` (short, pic 4,5 %) : stop à 98,0 sans règle, 96,8 à +4 % avec 80 %, 96,4 à +4,5 % ; réglage à 0 → ancien comportement ; `trend_obs` enregistré.
+
+Fichiers : `manual_trading.py`, `zone_orders.py`, `bot_engine.py` (BOT_VERSION 4.628), `api.py`, `index_src.html` / `index.html` (UI 4.628), `README.md`.
+
+## v4.629 — Auto zone : pourquoi une entrée n'a PAS eu lieu (MESURE SEULE, aucune règle modifiée)
+
+Question : en tendance persistante et corrélée, le bot laisse-t-il passer des occasions ? Qu'est-ce qui l'en empêche : le plafond d'ordres (`ZONEORD_MAX_ORDERS` = 5, il ne compte que les ordres programmés), l'actif déjà pris (un seul sens à la fois par actif), BTC contraire, ou l'absence de zone ?
+- À chaque passage (toutes les 60 s) et pour chaque actif et chaque sens, la raison du non-déclenchement est classée : `cree`, `plafond_ordres`, `ordre_deja_programme`, `actif_deja_pris`, `btc_contre`, `zone_trop_loin`, `tendance_contraire_zone`, `refus_moteur`, `pas_de_zone`. On note aussi si H1, H4 et Daily étaient alignées dans ce sens (`passages_tendance_alignee`), le nombre maximal de trades Auto zone déjà ouverts dans le même sens, et le prix début / fin / haut / bas de l'heure (donc ce que le marché a fait ensuite).
+- Agrégé par heure et écrit toutes les 5 min dans la table `zoneord_miss` (conservée 120 j). Aucun effet sur les ordres ; toute erreur est ignorée.
+- Onglet « TEST EN COURS » : nouveau test « Auto zone — entrées non prises en tendance » (cible : 14 jours d'observation), avec le détail des refus en tendance alignée et un CSV (`heure_locale`, `actif`, `sens`, `categorie`, `passages`, `passages_tendance_alignee`, `trades_auto_zone_ouverts_meme_sens_max`, `prix_*`, `mouvement_heure_pct`).
+- Sert à définir ensuite, avec chiffres, la règle « ouvrir plus de trades corrélés » (idée de Mathieu : en corrélation, ouvrir le maximum de trades corrélés, puis, après confirmation, en ajouter d'autres sans tenir compte de la zone). Cette règle n'est PAS implémentée.
+
+Tests : py_compile OK ; classement des messages, agrégation et cumul sur 2 écritures (base temporaire) ; résumé et lignes du test sur données simulées.
+
+Fichiers : `db.py`, `zone_orders.py`, `bot_engine.py` (BOT_VERSION 4.629), `api.py`, `index_src.html` / `index.html` (UI 4.629), `README.md`.
+
+## v4.630 — Auto zone, mode tendance : mesure du retournement (MESURE SEULE, aucune règle modifiée)
+
+Idée de Mathieu : un retournement progressif, établi sur 3 à 4 bougies H1 et confirmé par H1, H4 et M5 (Daily vérifié), devrait permettre de sortir d'un trade qui a gagné avant le stop de −2 %. Rejeu H1 (200 j, BTC, ETH, TAO, SUI, 513 entrées simulées) : le signal « 3 clôtures H1 contre + H1 sous l'EMA20 » arrive sur 19 % des trades à pic ≥ 1 % ; 26 % de ceux-ci vont jusqu'à −2 % ; sortir au signal gagne ≈ +0,02 point par trade, instable entre les deux moitiés ; la confirmation H4 / Daily arrive trop tard (4 sorties sur 513) ; M5 et flux ne sont pas rejouables (pas d'historique). D'où cette mesure sur les vrais trades.
+- Toutes les 30 s (cycle Tendance, hors flux WebSocket), pour chaque trade Auto zone ouvert en mode tendance, on enregistre dans `trend_obs.ev` (au changement d'état ou toutes les 15 min) : gain et pic du moment, séquence des 4 dernières clôtures H1 (`-` = contre le trade), H1 et M5 contre l'EMA20, H4, Daily, flux, état de synthèse (sain / repli / étendu / probable / confirmé).
+- Premier passage de chaque signal : `trend_obs.sig_<signal>_g / _pk / _min` (gain, pic et minute depuis l'ouverture). Signaux : `c3` (3 clôtures H1 contre), `c34` (3 sur 4), `h1`, `m5`, `h4`, `d1`, `flux`, `c3h1` (3 contre + H1 sous l'EMA20), `c3h1m5`, `probable`, `confirme`.
+- Aucune décision n'en dépend ; toute erreur est ignorée. Les colonnes `trend_obs.*` sont dans l'historique manuel et dans le CSV de l'onglet « TEST EN COURS ».
+- Nouveau test « Auto zone — mode tendance : reconnaître le retournement avant le stop de −2 % » (depuis v4.630, cible 40 trades), avec hypothèse, référence et jugement.
+
+Tests : py_compile OK ; simulation de `_zoneord_trend_observe` (short, bougies montantes) : séquence `----`, signaux enregistrés une seule fois avec gain / pic / minute.
+
+Fichiers : `bot_engine.py` (BOT_VERSION 4.630), `api.py`, `index_src.html` / `index.html` (UI 4.630), `README.md` ; cumul v4.628–v4.629 : `manual_trading.py`, `zone_orders.py`, `db.py`.
+
+## v4.631 — Export de bougies : ajout du M1 (lecture seule)
+
+Besoin : étudier un scalp de 1 à 2 minutes (BTC et or) ; les bougies M1 n'étaient ni enregistrées ni exportables.
+- L'export « ⬇ CSV bougies » (onglet qui l'héberge depuis v4.597) propose maintenant l'unité **1m**. Hyperliquid ne conserve qu'environ les 5 000 dernières bougies d'une minute : l'export est limité à **3 jours** (≈ 4 300 bougies par actif). Pour l'or, saisir `PAXG` dans la liste des actifs (ex. `BTC,PAXG`).
+- Lecture seule : aucun ordre, aucune règle modifiée. Rien n'est enregistré par le bot (un enregistrement continu sur plusieurs semaines pourra venir ensuite si le premier aperçu le justifie).
+- Fichiers : `api.py`, `bot_engine.py` (BOT_VERSION 4.631), `index_src.html` / `index.html` (UI 4.631), `README.md`.
+
+## v4.632 — Ichimoku : mesure sur les trades Auto zone (tendance) + Ichimoku par actif (PAXG inclus)
+
+Besoin : tester si l'Ichimoku (nuage, croisement Tenkan/Kijun, Kijun) aide à reconnaître un retournement avant le stop de −2 %, et voir l'Ichimoku de chaque actif, l'or compris. **Mesure seule : aucune règle de décision modifiée.**
+- **Mesure `trend_obs` (mode tendance Auto zone)** : à chaque événement, l'état Ichimoku H1 et M15 par rapport au trade (`ih` / `im` : nuage `nu`, Tenkan-Kijun `tk`, prix-Kijun `kj`, pente Kijun `kp`, croisement `tkb`, distances), l'état à l'ouverture (`ich0`) et le premier passage de chaque signal : `sig_ih_kij` (prix repasse la Kijun H1 à contre-sens), `sig_ih_nuage` (prix dans ou sous le nuage H1), `sig_ih_tk` (Tenkan/Kijun H1 contre), `sig_im_kij` / `sig_im_nuage` / `sig_im_tk` (M15) et `sig_c3_ih_kij` (3 clôtures H1 contre + Kijun H1 cassée). À lire seulement sur les trades ouverts depuis la v4.632, en tenant compte de `ich0` (un signal déjà vrai à l'ouverture n'annonce rien).
+- **Ichimoku par actif** : `GET /api/ichimoku/etat` (et carte « ICHIMOKU PAR ACTIF » à côté de l'export de bougies) : Ichimoku 9/26/52 sur bougies clôturées M15, H1, H4 et D1 pour chaque actif suivi ; **PAXG (or) est toujours inclus**. Lecture : haussier / baissier / nuage / mixte, accord entre unités, bouton CSV.
+- Constat de la veille (exploratoire) : sur 1 196 croisements Tenkan/Kijun H1 (BTC, ETH, TAO, SUI, 200 j), le croisement n'a pas d'avantage d'entrée (−0,37 % net par trade contre −0,16 % pour une entrée au hasard) ; celui fait **dans** le nuage est le pire (−0,80 %, 15 % de gagnants, stable sur les deux moitiés) ; sur les trades Auto zone enregistrés (298), aucune combinaison nuage / Tenkan-Kijun ne ressort. Erratum : un message précédent disait les colonnes Tenkan/Kijun quasi vides ; elles sont renseignées (virgules décimales mal lues), conclusion inchangée.
+- Fichiers : `mtf_analysis.py` (`ichimoku_lecture`), `bot_engine.py` (BOT_VERSION 4.632), `api.py`, `index_src.html` / `index.html` (UI 4.632), `README.md`.
+- Tests : py_compile OK ; simulation de `_zoneord_trend_observe` (short, SUI) : `ich0`, `ih` / `im` et signaux enregistrés ; endpoint testé avec bougies simulées (PAXG ajouté en tête).
+
+## v4.633 — Géométrie A / B / C des ordres sur zone (mesure seule)
+
+Besoin : savoir si le rapport entre le gain visé et le stop sépare les trades gagnants des perdants. « Le gain doit être plus élevé que les pertes » dépend de la géométrie : C = entrée (bord de zone), A = stop (invalidation), B = cible (zone opposée). La place avant la zone suivante et la largeur de zone n'étaient enregistrées sur aucun des 559 trades Auto zone existants. **Aucune règle de décision modifiée.**
+- Chaque ordre sur zone enregistre `zone_order.geo` : prix C / A / B, type de cible (`zone` = zone opposée, `2xstop` = repli à 2 fois le stop, `fenetre` = ordre sur base / sommet récent), stop %, gain visé brut % (avant plafond) et final %, `r_brut` = (B − C) / (C − A), `r` après plafond, `pos_c_pct` = place de C dans le segment A–B (0 = collé à A), largeur de zone %. Ainsi que `sl_final` / `tp_final` (le mode tendance impose son propre stop 2 % / objectif 6 %).
+- L'export « historique » gagne 14 colonnes `geo_*` (dont `geo_ecart_entree_pct` : écart entre le prix d'entrée réel et le bord de zone C).
+- Nouveau test pré-enregistré « Auto zone — géométrie A / B / C » (cible 40 trades, depuis la v4.633) : partition fixée à l'avance, R brut ≥ 2 contre < 2 (et place de C ≤ 33 %), à juger par sens et par vague.
+- Seuils de lecture : à R = 1 il faut plus de 50 % de gagnants (frais compris), à R = 2 environ 37 %.
+- Fichiers : `zone_orders.py`, `bot_engine.py` (BOT_VERSION 4.633), `api.py`, `index_src.html` / `index.html` (UI 4.633), `README.md`. Tests : py_compile OK ; `plan()` essayé sur long / short, zone opposée / repli à 2 × stop.
+
+## v4.634 — Tendance : verrou de pic, 70 % du gain maximal gardés dès +6 % de pic (Paper et Live)
+
+Besoin (go de l'utilisateur, option « 70 % dès 6 % ») : deux trades ETH ont pris +6,64 % et +6,29 % de pic de prix puis rendu la moitié, avec seulement 0,64 % puis 0,29 % de gain garanti. Entre +3 % (point d'équilibre) et +8 % (suiveur serré), le stop ne suivait que 3 × ATR H4 du meilleur prix, plafonné à 6 % de l'entrée : sur l'ETH, il ne protège presque rien. **Un seul changement** : un palier qui ne fait que RAPPROCHER le stop, jamais l'éloigner.
+- `TRENDF_LOCK2_ARM_PCT` = **6** (0 = désactivé) et `TRENDF_LOCK2_FRAC` = **0,7** : dès que le gain maximal atteint 6 % du prix, le stop passe à entrée ± 70 % de ce gain maximal (si c'est plus serré que le stop actuel). Au-delà de ≈ 8 % le suiveur serré (1 % du meilleur prix) reste plus serré. Motif de sortie : `TENDANCE STOP PROTEGE (verrou 70 % du pic)`. Fonctionne aussi pour le stop natif Live et le rattrapage après interruption.
+- Exemple : l'ETH (entrée 1 391,83, pic 6,29 %) aurait eu son stop à ≈ 1 330,5 (≈ +5,3 USDC garantis) au lieu de 1 387,86 (+0,34 USDC).
+- Nouveau test pré-enregistré « Tendance — verrou de pic » (≥ 40 trades après le dépôt, par sens et par vague ; compter les trades à pic > 6 %, le gain obtenu et ce qu'ils auraient fait ensuite). Annulation : `TRENDF_LOCK2_ARM_PCT` = 0.
+- **Pourquoi pas décidé par le rejeu (exploratoire, 32 trades Tendance BTC/ETH/TAO/SUI, shorts, baisse de 7 semaines)** : 70 % dès 6 % = +0,14 point par trade mais un seul trade concerné ; 70 % dès 5 % = −0,47 point (7 trades, 5 pires : ils auraient continué à +7 à +12 %). Le risque du palier est de couper un trade qui recule avant de repartir.
+- Explication ajoutée pour SUI #13297 (+8,507 $ net) : voir l'historique, motif « suiveur serré » (pic 8,21 %, stop à 1 % du meilleur prix, sorti à +7,18 % de prix).
+- Fichiers : `trend_follow.py` (`lock_stops`), `bot_engine.py` (BOT_VERSION 4.634), `api.py`, `index_src.html` / `index.html` (UI 4.634), `README.md`. Tests : py_compile OK ; `lock_stops` essayé en short et en long (stop attendu, palier désactivé, ancien appel inchangé).
+
+## v4.635 — Microstructure (CVD, carnet, déplacement, FVG, sessions, macro) + empreinte BTC / ETH / PAXG — MESURE SEULE (Paper et Live)
+
+**Aucune règle de décision ne change.** Rien ne lit ces mesures ; toute erreur est absorbée (le trade n'est jamais bloqué).
+
+- **Nouveau fichier `micro_ctx.py`** : photographie le contexte au moment où un ordre Auto zone est **créé** (`zone_order.mi_create`) puis **déclenché** (`zone_order.mi_fire`), et à l'**entrée Tendance** (colonne `mi_json` de l'export Tendance).
+  - CVD (achats − ventes agressifs, de −1 à +1) sur 15 / 30 / 60 min, accélération, gros ordres, divergence prix/flux sur 30 min.
+  - Carnet L2 : déséquilibre bids/asks à 0,10 / 0,25 / 0,50 % du prix, spread.
+  - Bougies M5 fermées : déplacement (1 à 3 bougies de grand corps, même sens), dernier vide de juste valeur (FVG) non comblé.
+  - Horloge : minutes depuis l'ouverture de Londres (8 h) et de New York (9 h 30), jour de semaine. Macro : minutes avant la prochaine annonce et depuis la dernière.
+- **Empreinte (footprint)** : l'enregistreur de flux garde, pour **BTC, ETH et PAXG**, les achats/ventes en $ par niveau de prix (0,05 %) et par tranche de 5 min (table `flow_fp`, conservée comme le flux). Réglages : `FLOW_FOOTPRINT_COINS` (« BTC,ETH,PAXG », vide = aucun), `FLOW_FOOTPRINT_BIN_PCT` (0,05). Export : `/api/research/flow/export.csv?days=7&what=fp`.
+- **Export historique** : 46 colonnes `mi_c_*` (création) et `mi_f_*` (déclenchement) en fin de ligne.
+- **Carte de test « micro_contexte »** : jugement à ≥ 200 trades avec mesure, longs/shorts séparés, par vague et par actif ; une variable n'est retenue que si elle sépare dans les deux moitiés du temps.
+- **PAXG** : déjà dans les actifs suivis (flux de transactions inclus) ; il est ajouté explicitement à l'empreinte. Un test Auto zone sur l'Or reste à décider (aucune bougie PAXG dans les fichiers fournis).
+- Analyse possible dès maintenant sans attendre : exporter `flow/export.csv?what=bars&days=30` pour tester le CVD sur les trades Auto zone existants.
+
+## v4.636 — Boutons d'export du flux dans l'interface (aucune règle modifiée)
+
+Carte « Enregistreur de flux » : trois boutons, **7 jours**, **30 jours** et **empreinte BTC/ETH/PAXG 7 jours**. Ils envoient la session (en-tête Bearer) ; l'adresse tapée dans le navigateur échoue car l'authentification n'est pas un cookie. Aucun changement côté serveur ni de décision.
+
+## v4.637 — Scalp : l'entrée mesurée (géométrie A/B/C, chemin déjà fait, microstructure) — MESURE SEULE
+
+**Aucune règle de décision ne change.** Constat sur 12–17/12 (44 trades Scalp) : 39 en « continuation » (46 % de gagnants), 7 des 21 stops jamais en gain, 40 trades sur 44 avec un stop inférieur à 1 ATR M15. Aucune carte ne mesurait l'entrée du Scalp.
+
+- **Géométrie A/B/C** (`scalp.geo`) : `sl`, `tp`, `r` (gain visé / stop), `pos_c` (position de l'entrée dans la zone depuis le bord d'invalidation : 0 = collée au stop, 100 = loin du stop, donc entrée « en poursuite »), `zone_w`, `dist_niv`, `run1h` / `run3h` (chemin déjà fait dans le sens du trade depuis l'extrême M5 des 1 h / 3 h précédentes), `sl_sur_run1h`.
+- **Microstructure** (`scalp.mi`) : les mêmes mesures que la v4.635 (CVD 15/30/60 min, carnet L2, déplacement, FVG, sessions, macro), prises à l'ouverture du trade, hors verrou, cache de bougies seulement.
+- **Export historique** : 9 colonnes `sg_*` et 23 colonnes `mi_s_*` en fin de ligne.
+- **Carte de test « scalp_entree »** : jugement à ≥ 200 trades, par type de setup et par sens, par vague ; une variable n'est retenue que si elle sépare dans les deux moitiés du temps.
+
+## v4.638 — Scalp : « entrée quand » pour les shorts (Paper et Live)
+
+**Première règle d'entrée positive du Scalp.** Un short Scalp n'est pris que si :
+1. la **Kijun M5 descend nettement** : pente ≤ `SCALP_GATE_KIJUN_MAX` (−0,26 % du prix sur 5 bougies) ;
+2. **aucun égal haut M15** n'est à moins de `SCALP_GATE_EQH_MIN_PCT` (2 %) au-dessus du prix (zone de liquidité où les stops sont chassés).
+
+- **Longs non touchés** (51 trades seulement : un miroir ne peut pas être vérifié). Donnée absente = on ne bloque pas.
+- Interrupteur : `SCALP_ENTRY_GATE_ON` (1 = actif, 0 = désactivé). Les signaux écartés sont inscrits dans le journal des refus (code `e_gate`) avec leur résultat à 60 min.
+- **Base** (exploratoire, seuils tirés de ces données) : 17/11–16/12, 521 shorts : 50 % de gagnants, brut +0,018 %, net −33,8 $ ; avec les deux conditions : 160 trades (5,2 par jour), 57 %, +0,171 % brut, +11,7 $ (moitiés +0,193 / +0,154).
+- **Carte de test « scalp_gate_short »** : ≥ 40 shorts pris, par vague ; si moins de 3 trades par jour sans amélioration, assouplir.
+
+## v4.639 — Carnet d'ordres : enregistreur continu BTC / ETH / PAXG + profondeurs corrigées — MESURE SEULE
+
+**Aucune règle de décision ne change.**
+
+- **Correction v4.635 / v4.637** : en précision maximale, les 20 niveaux du carnet ne couvrent que ~0,05 % du prix (BTC) ; les mesures `l2_i25` et `l2_i50` étaient donc quasi identiques à `l2_i10`. Les profondeurs sont désormais lues sur un carnet regroupé à 4 chiffres significatifs (`nSigFigs` 4, ~0,45 % à 1,5 % du prix). Nouvelle colonne `l2_cov` (profondeur réellement couverte, en %). Le spread reste lu en précision maximale.
+- **Nouveau `book_recorder.py`** : une souscription WebSocket `l2Book` (nSigFigs 4) par actif de `BOOK_RECORDER_COINS` (« BTC,ETH,PAXG »), un échantillon par seconde au plus, agrégé par tranche de 5 minutes dans la table `book_5m` (conservée comme le flux). Par tranche : déséquilibre acheteur/vendeur à 0,10 % / 0,25 % / toute la profondeur / 5 premiers niveaux, liquidité posée à moins de 0,25 %, part et distance du plus gros mur, **murs disparus sans avoir été touchés** (liquidité retirée : faux murs) et **murs atteints**. Interrupteur : `BOOK_RECORDER_ON`.
+- **Export** : bouton « Carnet BTC/ETH/PAXG 7 j » dans la carte Enregistreur de flux (`/api/research/flow/export.csv?what=book`).
+- Pas d'historique possible côté Hyperliquid : l'enregistrement commence au dépôt ; prévoir 2 à 3 semaines avant d'analyser.
+
+## v4.640 — suivi par actif, instantanés « en difficulté », actifs alourdis (SOL, LINK, TAO)
+
+**1. Suivi par actif (lecture seule)** — `GET /api/suivi/actifs?since=2026-11-17&min_n=30` + carte « SUIVI PAR ACTIF » dans le panneau Scalp (tableau + CSV). Par mode (Auto zone, Scalp, Tendance) et par actif : trades, net, gagnants, $/trade, net de chaque moitié de période. « Confirmé » = au moins 30 trades ET même signe dans les deux moitiés.
+
+**2. Trades en difficulté (mesure seule, aucun effet)** — `manual_trading._manage` enregistre, à la première fois où le trade passe à −0,5 % puis −1 % contre lui, `item["stress5"]` / `item["stress10"]` : minutes depuis l'ouverture, déplacement, pic, et l'état `micro_ctx` (CVD, déplacement M5, FVG, sessions, macro ; `with_l2=False, cache_only=True` : aucune requête). Pour BTC/ETH/PAXG s'ajoutent les clés du carnet en mémoire `bk_*` (`micro_ctx.book_now`). CSV historique : colonnes `st5_*`, `st10_*`, `penal_brut`, `penal_net`. Carte `trades_en_difficulté` (cible 40).
+
+**3. Actifs alourdis (changement de règle, décidé par l'utilisateur)** — `SELECTION_PENALTY_ON` (1), `SELECTION_PENALTY_ASSETS` = SOL,LINK,TAO.
+- Scalp : ces actifs sont scannés en dernier (les premiers signaux prennent les places de la grappe) ; `SCALP_PENALTY_SCORE_PTS` (8) points sont retirés de la note, puis le seuil de note s'applique (long : `SCALP_MIN_SCORE`, short : 62) ; refus inscrit au journal des refus avec le code `penal`. Le trade garde `scalp.penal` (note brute / nette).
+- Auto zone : ces actifs passent en dernier dans `_create_pass` (places `ZONEORD_MAX_ORDERS`) et le gain/risque minimal passe de 1,5 à 2,0 (`ZONEORD_PENALTY_RR_EXTRA` = 0,5).
+- Les valeurs 8 points et +0,5 sont **arbitraires**, fixées à l'avance, non optimisées. Retour arrière : `SELECTION_PENALTY_ON` = 0.
+- Carte `selection_alourdis` (cible 30). Attention : 11 à 19 trades par actif en Auto zone, SOL et LINK changent de signe d'une moitié à l'autre en Scalp → risque de surajustement ; on ne conclut qu'à ≥ 30 trades avec le même signe dans les deux moitiés.
+
+Correction : texte de la carte `scalp_entree` (l'hypothèse « poursuite » n'est pas confirmée).
+
+## v4.641 — PAXG (or) en Auto zone, en parallèle d'un trade Top-Down
+
+- `PAXG` ajouté à `ZONEORD_SYMBOLS` (Auto zone, paper). Le filtre « BTC contre » ne s'applique pas à PAXG (l'or ne suit pas BTC).
+- Nouveau réglage `ZONEORD_COEXIST_ASSETS` (défaut `PAXG`) : sur ces actifs, une position ouverte d'un autre mode (Top-Down, trade manuel) n'empêche plus l'Auto zone de programmer et déclencher un ordre ; seuls les trades Auto zone comptent (un seul trade Auto zone à la fois par actif, un seul sens). Paper seulement, jamais en live. Vider le réglage pour revenir au comportement précédent.
+- Carte de test `paxg_autozone` (cible 30).
+
+## v4.642 — le filtre « BTC contre » s'applique aussi à PAXG
+
+Retrait de l'exemption PAXG de la v4.641 : l'Auto zone n'ouvre pas (et annule) un ordre dont le sens est contraire à la tendance BTC H1, PAXG compris. Seule modification de règle ; carte `paxg_autozone` inchangée (à lire avec ce filtre). Le suivi des entrées manquées (`btc_contre`) mesure ce que ce filtre fait perdre ou éviter.
+
+## v4.643 — pas de trade Auto zone contraire à un trade BTC ouvert (l'or exempté)
+
+- Cas déclencheur (18/12) : TAO long ouvert 19:37 (−4,57 %) pendant que BTC short s'ouvrait à 20:03 (+5,78 %), deux positions Auto zone de sens opposés.
+- Nouveau `ZONEORD_BTC_TRADE_BLOCK` (1) : un ordre Auto zone (hors BTC, hors PAXG) n'est pas programmé, ni déclenché (annulé par `contradiction`), s'il est contraire à un trade BTC Auto zone déjà ouvert (paper). S'ajoute au filtre « BTC H1 contre » existant. Mise à 0 = comportement précédent.
+- PAXG : exemption du filtre BTC rétablie (annule la v4.642) — l'or n'est pas corrélé à BTC ; l'exemption couvre aussi la nouvelle règle.
+- Base (exploratoire, 286 trades Auto zone) : hors BTC, 4 trades ouverts à contre-sens d'un BTC ouvert : −0,72 $ (25 % de gagnants) ; 44 dans le même sens : +5,13 $ (66 %) ; 194 sans BTC ouvert : +1,41 $. n = 4 : trop petit pour conclure, la règle est posée à ta demande.
+- Limite : seul le trade BTC déjà ouvert bloque ; un trade BTC qui s'ouvre après un trade alt contraire (cas TAO/BTC) n'est pas bloqué.
+
+## v4.644 — mesure : trades Auto zone croisant un trade BTC de sens opposé (aucun effet sur le trading)
+
+`manual_trading._manage` inscrit `item["btc_cross"]` (paper, Auto zone, hors BTC) à la première fois qu'un trade BTC Auto zone de sens opposé est ouvert : minutes depuis l'ouverture, déplacement, pic, id et sens du trade BTC, déplacement BTC ; puis suit le pire point (`worst`) et le temps du 1er passage à −1 % (`m1`). CSV : `bx_*`. Carte `auto_croise_btc` (cible 20). Aucune règle de sortie : à juger à 20 cas.
+
+**Déploiement cumulé** : l'utilisateur n'a rien déposé depuis la v4.631 ; ce zip contient donc TOUS les fichiers modifiés des v4.632 à v4.644 dans A_DEPOSER_MODIFIES.
+
+## v4.645 — WebSocket : fermeture propre, diagnostic des coupures, détection et reconnexion plus rapides
+
+Constat (code + SDK 0.24.1) : le SDK Hyperliquid lance `run_forever()` une seule fois, ne se reconnecte jamais et ne journalise ni la fermeture ni les erreurs ; le bot ne s'en apercevait qu'après 20 s sans tick, retentait toutes les 60 s et **ne fermait jamais l'ancienne connexion** (fuite de connexions, limite par IP côté Hyperliquid).
+
+- **Fermeture de l'ancienne connexion** à chaque reconnexion (`_ws_stop_info`).
+- **Diagnostic** : gestionnaires `on_close` / `on_error` posés sur le WebSocket du SDK (`_ws_install_diag`) : chaque coupure est inscrite au journal (« 🔌 WebSocket : connexion fermée (code …) après … s ; … messages, traitement max … ms »). Chronométrage du traitement de chaque message (moyenne, max, nombre > 200 ms). Exposé dans l'état du bot : `ws_diag` (âge de la connexion, messages, reconnexions, échecs, 8 derniers événements).
+- **Détection** : la fermeture signalée par le SDK rend le flux « en panne » immédiatement ; `WS_STALE_AFTER_SEC` 20 → 10 s ; veille dédiée (`ws-watchdog`, toutes les 2 s) indépendante du cycle de 10 s ; contrôle verrouillé (jamais deux reconnexions en parallèle).
+- **Reconnexion** : délais croissants 3, 6, 12, 24, 48, 60 s (avant : 60 s fixes), remis à zéro dès que le flux est sain.
+- Aucun effet sur les règles de trading. En live, la surveillance des positions par le cycle (prix REST) reprend la main dès que le flux est déclaré en panne : le seuil plus court la déclenche plus tôt.
+- Lecture : si `ws_diag.lents_200ms` est élevé ou `max_ms` grand → surcharge du fil de lecture ; si des fermetures reviennent avec un code précis → cause serveur / réseau.
+
+## v4.646 (non déployée) + v4.647 — Tendance : réaction aux changements de situation
+
+Constat (fichier `performance_trend_follow_2026-12-18`) : depuis v4.617 le notionnel Tendance est fixe (120 $ = 40 $ × 3) ; avec un stop initial à 3 × ATR H4 (≈ 5,6 % sur BTC / TAO) la perte au stop est passée d'environ 1 $ à environ 7 $ (BTC #13434 −6,87 $, TAO #13272 −7,18 $, pics de gain de +0,46 % / +0,22 %). Aucune protection n'agit avant +3 %. L'utilisateur demande une réaction à la SITUATION (retournement, support / résistance déplacé), pas un plafond fixe.
+
+- **Sortie « structure » (v4.647, `TRENDF_STRUCT_EXIT_ON` = 1, `TRENDF_STRUCT_BARS` = 24)** : une bougie H1 clôturée après l'entrée ferme au-delà du plus haut (short) / plus bas (long) des 24 bougies précédentes = la résistance / le support a bougé contre le trade → sortie « TENDANCE SORTIE STRUCTURE (…) ». Appliquée seulement tant que le gain maximal < `TRENDF_BE_ARM_PCT` (3 %) ; ensuite le point d'équilibre / suiveur protègent. Lecture seule du cache de bougies (`_trendf_struct_break`), ne lève jamais. Retour arrière : `TRENDF_STRUCT_EXIT_ON` = 0.
+- **Limite de perte fixe (v4.646)** conservée comme OPTION désactivée par défaut : `TRENDF_ADVERSE_CAP_PCT` (0) ; palier `cap` dans `trend_follow.lock_stops`. Nouveau `trendf.trough_pct` (pire point du trade).
+- **Base (exploratoire, 32 trades couverts par l'enregistreur de flux, bougies H1/H4 reconstruites)** — sortie à la clôture du signal, comparée au résultat réel :
+  - H1 cassure 24 h : 8 déclenchements, tous perdants, 0 gagnant coupé, +4,5 $ ; 12 h : 11 déclenchements, +5,4 $ (1 gagnant coupé −1,2 $) ; 48 h : +3,6 $ ; H4 cassure 24 h : +4,7 $.
+  - Rejetés : H4 clôture contre l'EMA50 (−1,9 $, coupe un gagnant de +8,5 $), flux net 12 h contre le trade (−7,9 $, 7 gagnants coupés), retournement H1 contre l'EMA50 (souvent déjà vrai à l'entrée : coupe SUI #13297 +8,5 $).
+  - TAO #13272 : la sortie serait venue à −3,3 % de prix (≈ −4,1 $ au lieu de −7,2 $) : utile mais tardive. BTC #13434 non évalué (flux arrêté avant sa fin). n petit, in-sample : à confirmer à 20 trades.
+- Carte `tendance_structure` (cible 20).
+
+## v4.648 — flux de transactions : fin des erreurs 429 (limite de débit Hyperliquid)
+
+Constat (journal 18/12 12:35 : « Échec récupération flux de transactions : (429, …) » sur XRP, AAVE…) : quand le flux WebSocket « trades » est muet depuis plus de 120 s (`_trade_flow_ws_alive`), le bot retombe sur l'appel REST `recentTrades` pour **chaque** actif suivi (≈ 30) toutes les 20 s. Chaque appel pèse ≈ 20 sur une limite d'environ 1 200 / minute / IP : ≈ 1 800 par minute → 429 garanti. Risque : la même limite peut aussi refuser des appels utiles (prix, ordres, stops).
+
+- Budget de repli : `TRADE_FLOW_REST_MAX_PER_MIN` (15) appels REST « recentTrades » par minute (fenêtre glissante) ; cache par actif 20 → 45 s.
+- Sur un 429 : pause croissante 30, 60, 120 … 600 s (aucun appel pendant la pause), un seul message par 5 min ; remise à zéro dès un appel réussi.
+- Nouveau message unique par coupure : « Flux de transactions WebSocket muet depuis N s — repli REST limité ».
+- `ws_diag` : `flux_trades_ws_vivant`, `dernier_trade_ws_il_y_a_s`, `pause_rest_jusqu_a`.
+- Cause racine NON corrigée ici : pourquoi le flux WebSocket est muet (connexion fermée ? abonnement refusé ?). Lire dans le journal les lignes « 🔌 WebSocket : connexion fermée (code …) » (v4.645) et `ws_diag`.
+- Effet de bord : pendant la coupure, la pression de flux de la plupart des actifs n'est pas mise à jour (aucune lecture plutôt qu'une erreur) ; aucun changement de règle de trading.
+
+## v4.649 — l'alourdissement SOL / LINK / TAO couvre aussi le Scalp « continuation »
+
+Constat (historique Scalp 18/12) : LINK #2972 (long, continuation, note 83) ouvert à 12:45 sans aucune trace d'alourdissement (`penal_brut` / `penal_net` vides) : le mode continuation appelle directement `_take`, sans passer par la boucle de scan où la v4.640 déduisait les points. Correction : la déduction de note (`SCALP_PENALTY_SCORE_PTS`) et le contrôle du seuil sont refaits dans `_take` si la note brute n'a pas déjà été réduite (aucun double comptage). Limite connue : `SCALP_MIN_SCORE` = 0 par défaut pour les longs, donc la déduction ne refuse aucun long (elle ne fait que réduire la note affichée) ; pour les shorts le seuil est 62.
+
+## v4.650 — Scalp : radar de grappe (mesure seule) — inclut la v4.649
+
+Demande : savoir que les situations de marché corrélé sont bien captées par le bot, même quand un seul actif est tradé (ex. 18/12 12:45 : LINK seul, les autres actifs bloqués par le contexte H4/H1).
+
+- Quand au moins `SCALP_RADAR_MIN_N` (4) actifs ont un mouvement 1 min « enclenché » dans le même sens en moins de `SCALP_RADAR_WINDOW_SEC` (300 s), le Scalp inscrit une **grappe** (au plus une par sens toutes les 10 min) : un instantané par actif (prix, contexte H4 / H1 / M5 et verdict, verdict du scan, trade pris ou non) puis le rendement dans le sens du mouvement à 15 / 30 / 60 min.
+- Stockage : `db.set_meta("scalp_radar_grappe")` (300 grappes max). Lecture : `GET /api/scalp/radar` (événements + résumé pris / non pris : n, rendement moyen à 60 min, % de gagnants) ; bouton « ⬇ CSV radar de grappe » dans la carte « SUIVI PAR ACTIF » du panneau Scalp.
+- Aucun effet sur le trading. Réglage : `SCALP_RADAR_ON` (1 / 0).
+- À lire à ≥ 20 grappes : les actifs non pris (filtre H4/H1, alourdissement, etc.) auraient-ils rapporté plus ou moins que les pris ? Seulement alors on pourra discuter d'un assouplissement.
+- Contient aussi la v4.649 (alourdissement SOL / LINK / TAO couvrant la continuation).
+
+## v4.651 — FICHE ACTIF (lecture seule) : tendance, support / résistance, nuage Ichimoku
+
+Demande : un bouton qui permet de choisir un actif et donne tendances (haussière / baissière), résistance, support, position par rapport au nuage, pour décider à la main. Aucun effet sur le bot.
+
+- Panneau Scalp, carte « 🔎 FICHE ACTIF » (au-dessus de « SUIVI PAR ACTIF ») : bouton « 🔎 Fiche actif » → liste déroulante (PAXG, BTC, puis les actifs suivis) → « Analyser ».
+- `GET /api/actif/liste` et `GET /api/actif/fiche?ticker=…` : bougies CLOTUREES Hyperliquid (4 appels `candleSnapshot` : M15, H1, H4, Daily ; cache 60 s). Par cadre de temps : tendance (EMA50 / EMA200, repli EMA20 / EMA50 si moins de 200 bougies, base affichée), support et résistance les plus proches (zones de pivots du Top-Down, avec distance en % et nombre de contacts), prix « dans une zone clé », nuage Ichimoku (au-dessus / dans / sous, distance au bord, épaisseur, couleur, nuage futur), Tenkan / Kijun, Chikou, lecture synthétique, RSI 14, ATR %, EMA. Plus : variation 24 h / 7 j, haut / bas 24 h, flux d'achats des 10 dernières minutes, verdict d'alignement des tendances.
+- Les zones et l'Ichimoku réutilisent `mtf_analysis` (mêmes calculs que le Top-Down et l'Ichimoku du Scalp).

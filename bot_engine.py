@@ -23,6 +23,14 @@ import time
 import threading
 import json
 import db
+try:
+    from book_recorder import BookRecorder      # v4.639 : carnet d ordres (mesure seule)
+except Exception:
+    BookRecorder = None
+try:
+    import micro_ctx      # v4.635 : contexte de microstructure (mesure seule)
+except Exception:      # fichier non depose : la mesure est absente, rien d autre ne change
+    micro_ctx = None
 from flow_recorder import FlowRecorder   # v4.349 — enregistreur de flux (lecture seule)
 import scalp_forex as scalp               # v4.353 — scalp Forex (sous-mode du Forex, paper)
 import swing_journal as swj               # v4.359 — journal du Swing (lecture seule)
@@ -39,7 +47,7 @@ import queue
 # Incrementer a chaque modification importante
 # Visible dans le header du dashboard pour identifier
 # exactement quelle version tourne sans ambiguite
-BOT_VERSION = "4.497"
+BOT_VERSION = "4.651"
 BOT_BUILD   = "2026-10-14-a"  # incremente a chaque correctif — visible dans les logs
                                # pour confirmer sans ambiguite quelle version tourne
 # Historique :
@@ -276,20 +284,36 @@ CONFIG = {
     "SCALP_SHORT_BTC_BLOCK": 1, "SCALP_SHORT_BTC_MAX_PCT": 0.1,   # v4.438 pas de short si BTC monte
     "SCALP_CORR_WINDOW_MIN": 120, "SCALP_CORR_HIGH": 0.6, "SCALP_BREADTH_MIN": 60,      # v4.442 correlation / regime du panier
     "SCALP_CORR_DIR_ON": 0, "SCALP_CORR_RELSTR_ON": 0, "SCALP_CLUSTER_MAX": 0, "SCALP_CLUSTER_WINDOW_MIN": 30, "SCALP_CLUSTER_RETRACE_PCT": 0,
-    "SCALP_DAY_OFFSET_H": -4, "SCALP_COMPOUND_ON": 0, "SCALP_SLOTS": 0, "SCALP_BETA_SIZE_ON": 0, "SCALP_BETA_REF": 1.0, "SCALP_BETA_MIN_FACTOR": 0.4, "SCALP_BETA_CAP_PCT": 0, "SCALP_DEFENSE_DAY_PCT": 1.5, "SCALP_DEFENSE_LOSSES": 0, "SCALP_DEFENSE_MIN": 60, "SCALP_DEFENSE_SOFT": 1, "SCALP_ASC_ON": 1, "SCALP_ASC_ER_MAX": 0.08, "SCALP_BREAKOUT_ON": 0, "SCALP_ASSET_BLOCK_ON": 1, "SCALP_ASSET_BLOCK_MIN_TRADES": 15, "SCALP_ASSET_BLOCK_WINRATE": 42, "SCALP_ASSET_BLOCK_HOURS": 24, "SCALP_SLOPE_FILTER_ON": 1, "SCALP_SLOPE_BARS": 12, "SCALP_SLOPE_MIN_R2": 0.4, "SCALP_ASC_ENTRY_ON": 1, "SCALP_ASC_NEAR_LINE_PCT": 0, "SCALP_ASC_SL_ON": 1, "SCALP_ASC_SL_ATR": 1.5, "SCALP_ASC_SL_MAX_PCT": 1.5, "SCALP_ASC_CLOSE_STOP_ON": 1, "SCALP_ASC_CLOSE_STOP_ASC_ONLY": 1, "SCALP_SHORT_BTC_SOFT_MAX_PCT": 0.4, "SCALP_SHORT_BTC_SOFT_SIZE_PCT": 50, "SCALP_SHORT_BTC_SOFT_FLOW": 55, "SCALP_ASC_HARD_MULT": 2.0, "SCALP_GOAL_INCLUDE_MANUAL": 1, "SCALP_DEFENSE_COUNTER": 1, "SCALP_DEFENSE_COUNTER_SIZE_PCT": 40, "SCALP_DEFENSE_SIZE_PCT": 60, "SCALP_DEFENSE_ROOM_X": 1.5, "SCALP_DEFENSE_SL_ATR": 1.0, "SCALP_SLOTS_USE_PCT": 100, "SCALP_CAPITAL_USD": 100.0, "SCALP_COMPOUND_PCT": 100, "SCALP_COMPOUND_SINCE": 0, "SCALP_CAPITAL_FROM_HL": 0, "SCALP_CAPITAL_CAP_USD": 0,
+    "SCALP_DAY_OFFSET_H": -4, "SCALP_COMPOUND_ON": 0, "SCALP_SLOTS": 0, "SCALP_BETA_SIZE_ON": 0, "SCALP_BETA_REF": 1.0, "SCALP_BETA_MIN_FACTOR": 0.4, "SCALP_BETA_CAP_PCT": 0, "SCALP_DEFENSE_DAY_PCT": 1.5, "SCALP_DEFENSE_LOSSES": 0, "SCALP_DEFENSE_MIN": 60, "SCALP_DEFENSE_SOFT": 1, "SCALP_ASC_ON": 1, "SCALP_ASC_ER_MAX": 0.08, "SCALP_BREAKOUT_ON": 1, "SCALP_BASE_MIN_TOUCHES": 2, "SCALP_BASE_BARS": 6, "SCALP_BASE_RANGE_ATR": 1.0, "SCALP_BASE_PRESS_ATR": 0.6, "SCALP_BASE_MARGIN_ATR": 0.15, "SCALP_BASE_VOL_MULT": 1.5, "SCALP_BASE_MAX_EXT_ATR": 0.6, "SCALP_BASE_SL_PAD_ATR": 0.1, "SCALP_BASE_SL_MIN_PCT": 0.25, "SCALP_BASE_SL_MAX_PCT": 1.0, "SCALP_BASE_KILL_N": 20, "SCALP_BASE_KILL_USD": 3.0, "SCALP_BASE_KILL_HOURS": 12, "SCALP_TTP_ON": 1, "SCALP_TTP_ARM_PCT": 0.6, "SCALP_TTP_TRAIL_PCT": 0.2, "SCALP_CTX_ON": 1, "SCALP_CTX_MODE": 1, "SCALP_CONF_ZONE_MAX_ATR": 1.5, "SCALP_CONF_SL_ATR": 1.5, "SCALP_SL_ATR_FLOOR_ON": 1, "SCALP_SL_ATR_FLOOR": 1.5, "SCALP_SL_FLOOR_MAX_PCT": 1.5, "SCALP_SL_FLOOR_RR": 1.5, "SCALP_CONF_ON": 0, "SCALP_CONF_SHADOW_ON": 1, "SCALP_CONF_MIN": 3, "SCALP_CONF_MIN_TOUCHES": 2, "SCALP_CONF_RSI": 35, "SCALP_CONF_RR": 1.5, "SCALP_CONF_MIN_RR": 1.0, "SCALP_CONF_SL_MIN_PCT": 0.4, "SCALP_CONF_SL_MAX_PCT": 1.0, "SCALP_CONF_FEE_PCT": 0.10, "SCALP_CONF_H1_STRICT": 1, "SCALP_CONF_PAD_ATR": 0.15, "SCALP_CONF_TOL_ATR": 0.6, "SCALP_CONF_HOLD_BARS": 24, "SCALP_FIXED_ON": 1, "SCALP_FIXED_MARGIN_USD": 30.0, "SCALP_COMPOUND_FROM_USD": 500.0, "SCALP_FIXED_COMPOUND_PCT": 6.0, "SCALP_CONT_ON": 1, "SCALP_CONT_SL_ATR_ON": 1, "SCALP_CONT_LEADER_BREADTH_ON": 1, "SCALP_CONT_SHADOW_ON": 1, "SCALP_LAB_ON": 1, "SCALP_LIQ_JOURNAL_ON": 1, "SCALP_HOLD_RUN_ON": 1, "SCALP_SUS_ON": 1, "SCALP_CONT_H1_BLOCK": 1, "SCALP_SUS_MIN": 30, "SCALP_SUS_MIN_MOVE_PCT": 0.35, "SCALP_SUS_MIN_MOVE_ATR": 2.0, "SCALP_SUS_MIN_ER": 0.45, "SCALP_SUS_MAX_PB_ATR": 1.5, "SCALP_SUS_MAX_EXT_ATR": 4.0, "SCALP_SUS_RSI_MAX": 93, "SCALP_SUS_SL_ATR": 1.3, "SCALP_SUS_SL_MIN": 0.25, "SCALP_SUS_SL_MAX": 0.8, "SCALP_SUS_SL_NOISE_K": 1.3, "SCALP_SUS_RR": 2.0, "SCALP_SUS_END_PB_ATR": 1.2, "SCALP_SUS_END_TRAIL_PCT": 0.15, "SCALP_SUS_END_HOLD_MIN": 15, "SCALP_LADDER_ON": 0, "SCALP_LADDER_TP1": 0.56, "SCALP_LADDER_TP2": 0.6, "SCALP_LADDER_TP3": 1.0, "SCALP_LADDER_PROG_PCT": 0.03, "ZONEORD_ON": 1, "ZONEORD_LIVE": 0, "ZONEORD_LOCK_ON": 1, "ZONEORD_LOCK_ARM_FRAC": 0.33, "ZONEORD_LOCK_FRACTION": 0.65, "ZONEORD_HOLD_H": 6, "ZONEORD_RECENT_ON": 1, "ZONEORD_REC_GRACE_H": 2.0, "ZONEORD_REC_TREND_H1": 1, "ZONEORD_REC_HOURS": 10, "ZONEORD_REC_MIN_VISITS": 2, "ZONEORD_REC_MERGE_ATR": 0.6, "ZONEORD_REC_ZONE_WIDTH_ATR": 2.0, "ZONEORD_REC_MAX_DIST_FRAC": 0.6, "ZONEORD_REC_MIN_RANGE_ATR": 6.0, "ZONEORD_REC_SL_ATR": 1.0, "ZONEORD_REC_BREAK_ATR": 1.0, "ZONEORD_M15_COUNTER_BLOCK": 1, "ZONEORD_JOURNAL_ON": 1, "ZONEORD_REC_EXPIRY_H": 4, "ZONEORD_ZONE_MAX_WIDTH_ATR": 1.0, "ZONEORD_ZONE_H4": 1, "ZONEORD_MIN_TOUCHES": 2, "ZONEORD_MIN_DIST_ATR": 0.1, "ZONEORD_SL_MAX_ATR": 1.0, "ZONEORD_MAX_DIST_ATR": 1.5, "ZONEORD_CONFIRM_PCT": 0.1, "ZONEORD_SL_BUFFER_ATR": 0.3, "ZONEORD_SL_MAX_PCT": 6.0, "ZONEORD_MIN_RR": 1.5, "ZONEORD_MAX_RR": 4.0, "ZONEORD_TP_BUFFER_PCT": 0.3, "ZONEORD_NOTIONAL_USD": 60.0, "ZONEORD_LEVERAGE": 3, "ZONEORD_MAX_ORDERS": 5, "ZONEORD_EXPIRY_H": 48, "ZONEORD_BREAK_ATR": 0.5, "ZONEORD_TRAIL_PCT": 1.0, "ZONEORD_TREND_NO_PEAKLOCK": 1, "ZONEORD_HES_ON": 1, "ZONEORD_HES_MIN": 15, "ZONEORD_HES_PEAK_PCT": 0.15, "ZONEORD_HES_DROP_PCT": 0.15, "SCALP_CONT_SL_ATR": 1.5, "SCALP_CONT_SL_MAX_PCT": 0.8, "SCALP_CONT_TP_RR": 2.0, "SCALP_CONT_SHORT_ON": 1, "SCALP_CONT_TREND_BARS": 36, "SCALP_CONT_MIN_R2_5M": 0.3, "SCALP_MACRO_ON": 1, "SCALP_MACRO_BEFORE_MIN": 30, "SCALP_MACRO_AFTER_MIN": 30, "SCALP_CONT_EARLY_ON": 1, "SCALP_NOSIG_ON": 1, "SCALP_NOSIG_MIN": 30, "SCALP_NOSIG_MOVE_PCT": 0.5, "SCALP_CONT_SL_PCT": 0.2, "SCALP_CONT_TP_PCT": 0.6, "SCALP_CONT_MARGIN_PCT": 20, "SCALP_CONT_MAX_OPEN": 5, "SCALP_CONT_FANOUT_ON": 1, "SCALP_CONT_BREADTH_MIN": 60, "SCALP_CONT_PEER_CORR": 0.5,
+    "SCALP_CONT_BARS": 12, "SCALP_CONT_PB_MIN_ATR": 0.3, "SCALP_CONT_PB_MAX_ATR": 2.5, "SCALP_CONT_MIN_MOVE_PCT": 0.5, "SCALP_CONT_MIN_R2": 0.4, "SCALP_CONT_MAX_EXT_ATR": 2.5, "SCALP_CONT_RSI_MAX": 78,
+    "SCALP_CONT_MOMENTUM_ON": 1, "SCALP_CONT_FLOW_MIN": 0.5, "SCALP_CONT_MIN_ROOM_PCT": 0.3, "SCALP_CONT_VOL_MULT": 1.2, "SCALP_CONT_MAX_HOLD_MIN": 60, "SCALP_OSC_ON": 1, "SCALP_OSC_ER_MAX": 0.15, "SCALP_OSC_BOX_BARS": 12, "SCALP_OSC_MIN_AMP_PCT": 0.5, "SCALP_OSC_MAX_AMP_PCT": 3.0, "SCALP_OSC_EDGE_PCT": 35, "SCALP_OSC_EDGE_MIN_PCT": 15, "SCALP_MOVE1M_ON": 1, "SCALP_BASKET_CHASE_ON": 1, "SCALP_BASKET_CHASE_PCT": 0.30, "SCALP_CHASE_TREND_EXEMPT_ON": 1, "SCALP_CHASE_TREND_ER": 0.10, "SCALP_H4_VETO_ON": 1, "SCALP_NOPROG_ON": 1, "SCALP_SUS_ENTRY_END_ON": 1, "SCALP_SUS_ENTRY_END_FRAC": 0.5, "SCALP_NOPROG_SMART_ON": 1, "SCALP_NOPROG_REV_MIN": 3, "SCALP_NOPROG_MAX_MIN": 30, "SCALP_NOPROG_FLOW_PCT": 55, "SCALP_NOPROG_MIN": 15, "SCALP_NOPROG_PEAK_PCT": 0.10, "SCALP_BTC_SCALE1M_ON": 1, "SCALP_DISP_BLOCK_ON": 0, "SCALP_DISP_REB_H1_ON": 1, "SCALP_BE_ARM_CONT_PCT": 0.40, "SCALP_BE_ARM_REB_PCT": 0, "SCALP_BE_ARM_CASS_PCT": 0, "SCALP_CALM_ON": 1, "SCALP_CALM_AMP5_PCT": 0.20, "SCALP_CALM_ACC": 1.8, "SCALP_CALM_DIR_PCT": 0.10, "SCALP_CALM_EFF": 0.6, "SCALP_OSC_SL_OVERSHOOT_AMP_PCT": 25,
+    "SCALP_OSC_TP_SHARE_PCT": 50, "SCALP_OSC_MIN_TP_PCT": 0.25, "SCALP_OSC_MAX_TP_PCT": 1.2, "SCALP_OSC_SL_MAX_PCT": 0.8, "SCALP_OSC_RUN_TRAIL_PCT": 0.15, "SCALP_OSC_MAX_HOLD_MIN": 30, "SCALP_ASSET_BLOCK_ON": 1, "SCALP_ASSET_BLOCK_MIN_TRADES": 15, "SCALP_ASSET_BLOCK_WINRATE": 42, "SCALP_ASSET_BLOCK_HOURS": 24, "SCALP_SLOPE_FILTER_ON": 1, "SCALP_SLOPE_BARS": 12, "SCALP_SLOPE_MIN_R2": 0.4, "SCALP_ASC_ENTRY_ON": 1, "SCALP_ASC_NEAR_LINE_PCT": 0, "SCALP_ASC_SL_ON": 1, "SCALP_ASC_SL_ATR": 1.5, "SCALP_ASC_SL_MAX_PCT": 1.5, "SCALP_ASC_CLOSE_STOP_ON": 1, "SCALP_ASC_CLOSE_STOP_ASC_ONLY": 1, "SCALP_SHORT_BTC_SOFT_MAX_PCT": 0.4, "SCALP_SHORT_BTC_SOFT_SIZE_PCT": 50, "SCALP_SHORT_BTC_SOFT_FLOW": 55, "SCALP_ASC_HARD_MULT": 2.0, "SCALP_GOAL_INCLUDE_MANUAL": 1, "SCALP_DEFENSE_COUNTER": 1, "SCALP_DEFENSE_COUNTER_SIZE_PCT": 40, "SCALP_DEFENSE_SIZE_PCT": 60, "SCALP_DEFENSE_ROOM_X": 1.5, "SCALP_DEFENSE_SL_ATR": 1.0, "SCALP_SLOTS_USE_PCT": 100, "SCALP_CAPITAL_USD": 100.0, "SCALP_COMPOUND_PCT": 100, "SCALP_COMPOUND_SINCE": 0, "SCALP_CAPITAL_FROM_HL": 0, "SCALP_CAPITAL_CAP_USD": 0,
     "SCALP_GOAL_PCT": 0, "SCALP_GOAL_STOP_ALL": 0, "SCALP_SAFE_WINDOW": 20, "SCALP_SAFE_MIN_TRADES": 6, "SCALP_SAFE_MIN_WINRATE": 55, "SCALP_SAFE_REBOND_ONLY": 1, "SCALP_SAFE_MAX_SCORE": 90, "SCALP_SAFE_MIN_TOUCHES": 2, "SCALP_SAFE_MIN_ROOM_PCT": 0, "SCALP_CORR_SIZE_PCT": 100,
     "SCALP_PEER_MIN": 0, "SCALP_PEER_CORR_ONLY": 1, "SCALP_PEER_WINDOW_MIN": 30, "SCALP_CORR_BASKET_EXIT_ON": 0, "SCALP_BASKET_EXIT_PCT": 70,
     "SCALP_RUN_ENABLED": 1, "SCALP_RUN_TRAIL_PCT": 0.2, "SCALP_FLOW_ALL_ON": 0, "SCALP_FLOW_ALL_MIN": 0.52, "SCALP_FLOW_ALL_MIN_TRADES": 30, "SCALP_RETEST_ON": 0, "SCALP_RETEST_BARS": 6, "SCALP_RETEST_TOL_ATR": 0.3, "SCALP_RETEST_BOUNCE_ATR": 0.25, "SCALP_BE_ENABLED": 1, "SCALP_BE_ARM_PCT": 0.25, "SCALP_BE_LOCK_PCT": 0.1,     # v4.434 laisser courir apres l objectif
     "SCALP_COUNTER_ENABLED": 1, "SCALP_COUNTER_MIN_SCORE": 65, "SCALP_COUNTER_FLOW_MIN": 0.58, "SCALP_COUNTER_MIN_TRADES": 30,   # v4.433 contre-tendance securisee "SCALP_TP_PCT": 0.6,            # % du PRIX ; TP fixe (pas de laisser courir)
-    "SCALP_TOP_N": 15,                                   # actifs : les N plus echanges (volume 24 h) parmi les actifs suivis
+    "SCALP_TOP_N": 0,                                    # actifs : 0 = tous les actifs suivis ; sinon les N plus echanges (volume 24 h)
     "SCALP_HOURS_UTC": "7-11,13-21",                     # tranches horaires UTC (vide = toujours)
     "SCALP_MIN_SCORE": 0, "SCALP_SHORT_MIN_SCORE": 62,
-    "SCALP_TREND_MODE": 1, "SCALP_CONFIRM_BARS": 3, "SCALP_NOISE_ATR": 0.5,   # v4.429 : pas de contre-tendance ; entree seulement apres confirmation du mouvement "SCALP_MIN_ATR15_PCT": 0.0,  # v4.423 : filtres OPTIONNELS (0 = desactive) ; ces donnees comptent dans la NOTE, elles ne bloquent plus
+    "SCALP_TREND_MODE": 1, "SCALP_CONFIRM_BARS": 3, "SCALP_NOISE_ATR": 0.5,   # v4.429 : pas de contre-tendance ; entree seulement apres confirmation du mouvement  # v4.423 (SCALP_MIN_ATR15_PCT : 0.0 par defaut dans le code) : filtres OPTIONNELS (0 = desactive) ; ces donnees comptent dans la NOTE, elles ne bloquent plus
+    "SCALP_M5_COUNTER_BLOCK": 1,       # v4.593 : pas d entree Scalp contre la tendance M5 (0 = desactive)
+    "SCALP_TP_RR": 2.0,       # v4.611 : objectif Scalp = max(objectif actuel, RR x stop) ; 0 = desactive
+    "SCALP_SL_CAP_PCT": 0.60,       # v4.608 : plafond du stop Scalp en % du prix (0 = desactive) ; 0.30 jusqu a v4.607 (les rebonds stoppaient des trades qui auraient atteint l objectif)
+    "SCALP_ZZ_JOURNAL_ON": 1,            # v4.597 : ZigZag M5 / M15 / H1 independant des trades + journal des pivots confirmes (observation seule)
+    "SCALP_FLUX_JOURNAL_ON": 1, "SCALP_RAFALE_JOURNAL_ON": 1, "SCALP_H1STRONG_ON": 1, "SCALP_H1STRONG_MIN": 2, "SCALP_H1STRONG_SLOPE": 0.113, "SCALP_H1STRONG_CLOUD": 3.868, "SCALP_H1STRONG_CHIKOU": 3.39, "SCALP_H1STRONG_ROOM": 1.3,          # v4.599 : flux acheteur/vendeur (5/15/30 min avant, 15/30/60 min apres) joint a chaque rupture de liquidite, trade et signal refuse (observation seule)
+    "SCALP_ENTRY_GATE_ON": 1,          # v4.638 : « entree quand » des SHORTS Scalp (Kijun M5 qui descend + pas d egaux hauts M15 proches) ; 0 = desactive
+    "SCALP_GATE_KIJUN_MAX": -0.26,     # v4.638 : pente maximale de la Kijun M5 (en % du prix sur 5 bougies) pour prendre un short
+    "SCALP_GATE_EQH_MIN_PCT": 2.0,     # v4.638 : distance minimale (en %) aux egaux hauts M15 au-dessus du prix pour prendre un short
+    "SCALP_REFUS_JOURNAL_ON": 1,       # v4.590 : journal des signaux refuses + test fantome (observation seule)
+    "SCALP_MIN_ATR5_PCT": 0.30, "SCALP_M15_COUNTER_BLOCK": 1,       # v4.589 : plancher d ATR 5 min (v4.585) et pas d entree contre le M15 (v4.586), reglages Scalp reellement actifs
     "SCALP_MIN_ROOM_PCT": 0.0, "SCALP_BREAK_VOL_MULT": 1.5, "SCALP_MAX_CHASE_PCT": 0.4,
     "SCALP_MAX_OPEN": 0, "SCALP_MAX_PER_DAY": 40, "SCALP_DAILY_LOSS_USD": 3.0,
     "SCALP_PAUSE_AFTER_LOSSES": 3, "SCALP_PAUSE_MIN": 60, "SCALP_COOLDOWN_MIN": 30, "SCALP_MAX_HOLD_MIN": 90,
     "ASSET_BT_DAYS": 90,                  # v4.410 : profondeur (jours) de l historique rejoue pour la pre-programmation
-    "FOREX_DSL_TRAIL_FRACTION": 0.40,     # distance du suiveur >= 40 % du gain maximal (jamais plus serre que la marge ATR)
+    "FOREX_DSL_TRAIL_FRACTION": 0.40,
+    "FOREX_DSL_WIDE_FROM_PCT": 0.30,      # v4.554 : a partir de ce pic, le suiveur Forex est plus large (laisse respirer le trade)
+    "FOREX_DSL_TRAIL_FRACTION_WIDE": 0.60,
+    "PEAK_LOCK_ON": 1, "PEAK_LOCK_ARM_PCT": 1.0, "PEAK_LOCK_FRACTION": 0.8, "SCALP_PEAK_LOCK_ARM_PCT": 0, "SCALP_PEAK_LOCK_FRACTION": 0,   # v4.554 : verrou du pic (tous les modes, paper et live depuis la v4.555)     # distance du suiveur >= 40 % du gain maximal (jamais plus serre que la marge ATR)
     "FOREX_DSL_FALLBACK_TOL_PCT": 0.08,   # marge de repli si l ATR n est pas encore disponible
     "FOREX_DSL_EXCHANGE_MIN_STEP_PCT": 0.03,  # live : ne met a jour le SL natif Hyperliquid que si le SL a bouge d au moins ce %
     "FOREX_PURE_FLOOR": 0,                # v4.335 (plancher pur) : desactive tant que le SL dynamique est actif                           # v4.335 : 1 = plancher pur (pic - marge ATR), sans condition de bougie/flux, comme Funding
@@ -553,7 +577,7 @@ CONFIG = {
     # de 0.5%" a ete comprise comme un armement a 3% puis un trailing avec
     # 0.5% de marge de repli depuis le pic — a corriger si l intention etait
     # differente (ex: fenetre d armement 2.5%-3.5% plutot qu un trailing).
-    "SPOT_ACCUM_ENABLED": True,
+    "SPOT_ACCUM_ENABLED": False,   # v4.595 : mode mis en pause (resultat negatif, voir README)
     "SPOT_ACCUM_MAX_TRADES": 8,
     # v4.108 — FIX BUG CRITIQUE : desormais en % de l AMPLITUDE (comme le
     # seuil structurel du trailing, 70% de l amplitude), pas du prix du
@@ -787,7 +811,11 @@ CONFIG = {
     # la main sur la surveillance des positions ouvertes (filet de secours si
     # le WebSocket se deconnecte silencieusement). Voir _on_ws_allmids et
     # _maybe_manage_position_via_cycle.
-    "WS_STALE_AFTER_SEC": 20,
+    "SCALP_RADAR_ON": 1,                 # v4.650 : radar de grappe (observation seule) : instantane quand plusieurs actifs s enclenchent dans le meme sens
+    "SCALP_RADAR_MIN_N": 4,              # v4.650 : nombre minimal d actifs « enclenches » dans le meme sens
+    "SCALP_RADAR_WINDOW_SEC": 300,       # v4.650 : fenetre (s)
+    "TRADE_FLOW_REST_MAX_PER_MIN": 15,   # v4.648 : budget d appels REST « recentTrades » par minute quand le flux WebSocket est muet (limite Hyperliquid ~1200 de poids / min / IP)
+    "WS_STALE_AFTER_SEC": 10,      # v4.645 : 20 -> 10 s (un flash de quelques secondes ne doit pas passer inapercu)
     # Delai max (s) tolere pour un appel reseau de recuperation des prix
     # (get_prices). Au-dela, l appel est ABANDONNE (thread daemon laisse
     # tourner en arriere-plan) plutot que de geler tout le cycle indefiniment
@@ -1383,6 +1411,9 @@ PROFILE_SWING = {
     "MTF_LOWER_TF": "15m",             # "15m" ou "1h"
     "MTF_USE_DAILY": 0,                # 1 = unite majeure Daily au lieu de H4
     "MTF_USE_H1": 0,                   # 1 = unite inferieure H1 au lieu de M15
+    "MTF_SCENARIO_ON": 1,              # v4.512 : fourchette + scenario argumente (information seulement, aucun filtre)
+    "MTF_RANGE_BARS": 20,              # v4.512 : nombre de bougies Daily pour la fourchette
+    "MTF_RANGE_MAX_ATR": 7.0,          # v4.512 : fourchette = consolidation si sa hauteur <= N ATR Daily (et >= 2 contacts de chaque cote)
     "MTF_ZONE_MAX_WIDTH_ATR": 0,       # v4.357 : largeur maximale d une zone en ATR de l unite majeure (0 = sans limite, comportement d origine)
     "MTF_USE_H4_LOWER": 0,             # v4.352 : 1 = signal sur bougies H4 (profil Swing, avec MTF_USE_DAILY=1)
     "MTF_SIGNAL_MAX_AGE_SEC": 0,       # v4.352 : > 0 = entree seulement dans les N s qui suivent la cloture de la bougie du signal
@@ -1418,6 +1449,7 @@ PROFILE_SWING = {
     "MTF_MIN_FLOW_PRESSURE": 0.0,       # seuil minimal (0 = juste "pas hostile" ; 0.15-0.3 = plus strict)
     "MTF_REQUIRE_REAL_TARGET_ZONE": 1,  # v4.308 — 1 = bloque l entree quand il n y a pas de zone opposee distincte (pas d objectif synthetique)
     "MTF_CLOSE_ON_ZONE_BREAK": 1,       # v4.309 — 1 = ferme des que le prix casse la zone d entree (avant meme le SL classique)
+    "MTF_ZONE_BREAK_ON_M5_CLOSE": 1,    # v4.598 — 1 = la cassure de zone n est validee qu a la CLOTURE d une bougie M5 au-dela de la borne (plus de sortie sur simple meche) ; le stop dur reste actif en continu. 0 = ancien comportement (intra-bougie)
     "MTF_CLOSE_ON_TREND_REVERSAL": 1,   # v4.311 — 1 = ferme des que la tendance H4 d origine se retourne completement
     # v4.321 — SUR DEMANDE EXPLICITE : chemin d entree "tendance" (support
     # ascendant / resistance descendante + objectif par mesure de
@@ -1469,6 +1501,9 @@ PROFILE_SWING = {
     "FXSWING_MAX_HOLD_DAYS": 10,
     "FXSWING_COOLDOWN_SEC": 14400,
     "FXSWING_DOUBLE_PATTERN": 1,
+    "FXSWING_1M_ON": 1,                   # v4.558 : second declencheur = rejet confirme sur bougies 1 min dans la zone Daily (a cote de la figure H4)
+    "FXSWING_1M_MAX_AGE_SEC": 300,        # ... le rejet doit dater de moins de N secondes
+    "FXSWING_1M_BARS": 15,                # ... fenetre de bougies 1 min cherchee
     "FXSWING_FLOW_VETO": 1,
     # ── v4.362 — SWING SUPPORT (crypto, PAPER uniquement ; eteint par defaut) ──
     # Hypothese : tendance Daily haussiere + support (retest tenu sur les dernieres bougies 1 h, ou balayage de liquidite) -> objectif
@@ -1480,8 +1515,11 @@ PROFILE_SWING = {
     "TRENDF_ENABLED": 0,
     "TRENDF_SYMBOLS": ["BTC", "ETH", "HYPE", "TAO", "SUI", "PAXG", "xyz:EUR", "xyz:JPY"],
     "TRENDF_ALLOW_SHORT": 1,
+    "TRENDF_PARALLEL": 1,                 # v4.624 : 1 = Tendance peut ouvrir (paper) sur un actif deja tenu par un AUTRE mode, dans l emplacement libre (jamais pour xyz:, jamais live)
     "TRENDF_RISK_PCT": 1.0,               # perte au stop initial = N % du capital (dimensionne la taille)
     "TRENDF_MAX_NOTIONAL_USD": 60.0,
+    "TRENDF_LIVE_ON": 0,                  # v4.498 : 1 = Tendance passe des ordres REELS (0 = paper)
+    "TRENDF_LIVE_MAX_NOTIONAL_USD": 15.0, # v4.498 : notionnel maximal par trade en reel
     "TRENDF_LEVERAGE": 3,
     "TRENDF_MAX_TRADES": 3,
     "TRENDF_STOP_ATR": 3.0,               # distance du stop suiveur = N x ATR H4
@@ -1501,6 +1539,15 @@ PROFILE_SWING = {
     "TRENDF_EXIT_H1": 0,                  # v4.476 : sortie sur H1 : 1 = H1 franchement retournee ; 2 = H1 n est plus dans le sens (neutre inclus) ; 0 = ignoree
     "TRENDF_LOCK_ARM_PCT": 0.0,           # v4.476 : gain acquis : une fois le gain maximal >= N % du prix, on protege (0 = desactive)
     "TRENDF_LOCK_GIVEBACK_PCT": 35.0,     # v4.476 : ... on sort si le gain retombe de N % de son maximum
+    "TRENDF_FIXED_NOTIONAL_USD": 120.0,   # v4.617 : notionnel FIXE par trade ($, = marge x levier : 40 $ x 3) ; 0 = ancien dimensionnement par le risque (TRENDF_RISK_PCT, plafonne par TRENDF_MAX_NOTIONAL_USD)
+    "TRENDF_BE_ARM_PCT": 3.0,             # v4.616 : des que le gain maximal atteint N % du prix, le stop remonte au prix d'entree (0 = desactive)
+    "TRENDF_TRAIL_ARM_PCT": 8.0,          # v4.616 : des que le gain maximal atteint N % du prix, le stop suit le meilleur prix de pres (0 = desactive)
+    "TRENDF_TRAIL_TOL_PCT": 1.0,          # v4.616 : ... a N % du prix d'entree du meilleur prix
+    "TRENDF_LOCK2_ARM_PCT": 6.0,          # v4.634 : des que le gain maximal atteint N % du prix, le stop garde TRENDF_LOCK2_FRAC de ce gain maximal (0 = desactive)
+    "TRENDF_ADVERSE_CAP_PCT": 0.0,        # v4.646 : OPTION (desactivee par defaut, v4.647) : tant que le gain maximal est < TRENDF_BE_ARM_PCT, le stop ne reste pas a plus de N % du prix d'entree
+    "TRENDF_STRUCT_EXIT_ON": 1,           # v4.647 : sortie sur changement de situation : une bougie H1 cloture au-dela du plus haut (short) / plus bas (long) des N bougies precedentes = la resistance / le support a bouge contre le trade
+    "TRENDF_STRUCT_BARS": 24,             # v4.647 : N (heures) ; applique tant que le gain maximal est < TRENDF_BE_ARM_PCT (apres, le point d'equilibre protege)
+    "TRENDF_LOCK2_FRAC": 0.7,             # v4.634 : part du gain maximal protegee par le verrou de pic (0,7 = 70 %)
     "SUPSW_ENABLED": 0,
     "SUPSW_SYMBOLS": ["BTC", "ETH", "HYPE", "TAO", "SUI"],
     "SUPSW_SL_PCT": 5.0,                  # stop catastrophe (% du prix)
@@ -1548,8 +1595,23 @@ PROFILE_SWING = {
     "SUPSW_TP_LEV3": 1.0,                 # ... a levier x3 et plus
     "FLOW_RECORDER_ENABLED": 1,           # v4.349 : 1 = enregistre le flux acheteur/vendeur par tranche de 5 min et par actif (lecture seule)
     "FLOW_RECORDER_BIG_TRADE_USD": 5000.0, # v4.349 : seuil d une "grosse" transaction
+    "ZONEORD_BTC_TRADE_BLOCK": 1,                   # v4.643 : 1 = l Auto zone n ouvre pas un trade (hors BTC, hors or) contraire a un trade BTC Auto zone deja ouvert
+    "ZONEORD_COEXIST_ASSETS": "PAXG",              # v4.641 : actifs ou l Auto zone (paper) s ouvre meme si Top-Down / un trade manuel est deja ouvert (evaluation de l actif)
+    "SELECTION_PENALTY_ON": 1,                      # v4.640 : 1 = actifs alourdis actifs, 0 = desactive
+    "SELECTION_PENALTY_ASSETS": "SOL,LINK,TAO",   # v4.640 : actifs alourdis (Scalp : note reduite + passage en dernier ; Auto zone : gain / risque minimal releve + passage en dernier) ; vide = aucun
+    "SCALP_PENALTY_SCORE_PTS": 8,                  # v4.640 : points retires a la note Scalp des actifs alourdis (le seuil de note s applique ensuite)
+    "ZONEORD_PENALTY_RR_EXTRA": 0.5,               # v4.640 : points ajoutes au gain / risque minimal Auto zone pour les actifs alourdis (1,5 -> 2,0)
+    "BOOK_RECORDER_ON": 1,                     # v4.639 : enregistreur du carnet d ordres (mesure seule)
+    "BOOK_RECORDER_COINS": "BTC,ETH,PAXG",     # v4.639 : actifs dont on enregistre le carnet (vide = aucun)
+    "FLOW_FOOTPRINT_COINS": "BTC,ETH,PAXG",   # v4.635 : actifs dont on garde l empreinte par niveau de prix (vide = aucun)
+    "FLOW_FOOTPRINT_BIN_PCT": 0.05,            # v4.635 : largeur d un niveau, en % du prix
     "FLOW_RECORDER_KEEP_DAYS": 120,       # v4.349 : duree de conservation
     "FUNDING_MAX_ANNUAL_PCT": 40.0,       # v4.374 : pas d entree si |funding| annualise depasse N % (0 = sans plafond). Constat : tranche 40-60 % = -0,55 $ sur 34 trades (depuis le 28/09)
+    "FUNDING_BE_ON": 1,                   # v4.499 : stop au seuil de rentabilite (1 = oui)
+    "FUNDING_BE_ARM_PCT": 0.2,            # v4.499 : gain maximal a partir duquel le stop est arme (meme unite que le pic affiche)
+    "FUNDING_BE_LOCK_PCT": 0.05,          # v4.499 : on sort si le gain retombe a ce niveau
+    "FUNDING_ASSET_BLOCK_ON": 1,          # v4.499 : met de cote un actif en mauvaise passe (sur ses derniers trades Funding)
+    "FUNDING_ASSET_BLOCK_MIN_TRADES": 15, "FUNDING_ASSET_BLOCK_WINDOW": 20, "FUNDING_ASSET_BLOCK_WINRATE": 45, "FUNDING_ASSET_BLOCK_HOURS": 24,
     "FUNDING_EXCLUDE_WEAK_COINS": 1,      # v4.374 : 1 = n ouvre plus de Funding sur FUNDING_WEAK_COINS (test)
     "FUNDING_WEAK_COINS": ["GMX", "RENDER"],
     "FUNDING_STALE_ENABLED": 1,           # v4.374 : sortie "sans progres" (1/0)
@@ -2128,6 +2190,70 @@ def format_price_hl(price, sz_decimals, is_spot=False):
     quantizer = Decimal(1).scaleb(final_exp)
     return float(d.quantize(quantizer, rounding=ROUND_DOWN))
 
+# v4.645 — DIAGNOSTIC WEBSOCKET : le SDK ne journalise ni la fermeture ni les erreurs de la connexion et ne se reconnecte jamais.
+# On branche ici des gestionnaires de fermeture / erreur et on chronometre le traitement de chaque message (aucun effet sur le trading).
+_WS_DIAG = {"events": deque(maxlen=60), "seq": 0, "gen": 0, "closed_at": None, "opened_at": None, "msgs": 0, "slow": 0, "max_ms": 0.0, "sum_ms": 0.0, "last_msg": None}
+
+
+def _ws_diag_event(kind, text):
+    _WS_DIAG["seq"] += 1
+    _WS_DIAG["events"].append({"seq": _WS_DIAG["seq"], "ts": time.time(), "kind": kind, "text": text})
+
+
+def _ws_install_diag(info):
+    """Branche fermeture / erreur / chronometrage sur le WebSocketApp du SDK. Ne leve jamais."""
+    try:
+        mgr = getattr(info, "ws_manager", None)
+        if mgr is None:
+            return
+        gen = _WS_DIAG["gen"] = _WS_DIAG["gen"] + 1
+        _WS_DIAG["closed_at"] = None
+        _WS_DIAG["opened_at"] = time.time()
+        _WS_DIAG["msgs"] = 0; _WS_DIAG["slow"] = 0; _WS_DIAG["max_ms"] = 0.0; _WS_DIAG["sum_ms"] = 0.0
+        ws = mgr.ws
+        orig = mgr.on_message
+
+        def on_message(_ws, message):
+            t0 = time.perf_counter()
+            try:
+                orig(_ws, message)
+            finally:
+                if _WS_DIAG["gen"] == gen:
+                    ms = (time.perf_counter() - t0) * 1000.0
+                    _WS_DIAG["msgs"] += 1
+                    _WS_DIAG["sum_ms"] += ms
+                    _WS_DIAG["last_msg"] = time.time()
+                    if ms > _WS_DIAG["max_ms"]:
+                        _WS_DIAG["max_ms"] = ms
+                    if ms > 200:
+                        _WS_DIAG["slow"] += 1
+
+        def on_close(_ws, code=None, msg=None):
+            if _WS_DIAG["gen"] == gen:
+                _WS_DIAG["closed_at"] = time.time()
+                up = time.time() - (_WS_DIAG["opened_at"] or time.time())
+                _ws_diag_event("close", f"connexion fermee (code {code}, {msg or 'sans message'}) apres {up:.0f}s ; {_WS_DIAG['msgs']} messages, traitement max {_WS_DIAG['max_ms']:.0f} ms, {_WS_DIAG['slow']} messages > 200 ms")
+
+        def on_error(_ws, err):
+            if _WS_DIAG["gen"] == gen:
+                _ws_diag_event("error", f"{type(err).__name__}: {err}")
+
+        ws.on_message = on_message
+        ws.on_close = on_close
+        ws.on_error = on_error
+    except Exception:
+        pass
+
+
+def _ws_stop_info(info):
+    """Ferme proprement l ancienne connexion (sinon elle reste ouverte : limite de connexions par IP cote Hyperliquid)."""
+    try:
+        if info is not None and getattr(info, "ws_manager", None) is not None:
+            info.ws_manager.stop()
+    except Exception:
+        pass
+
+
 def connect_hyperliquid(private_key, wallet_address):
     """Retourne (info, exchange, error_detail). error_detail est None en cas
     de succes, sinon un message texte precis (type + message de l exception)
@@ -2154,6 +2280,7 @@ def connect_hyperliquid(private_key, wallet_address):
         except Exception as e_dex:
             print(f"[connect_hyperliquid] Init multi-DEX {HL_PERP_DEXS} impossible ({e_dex}) — repli DEX natif seul (forex live indisponible).")
             info = Info(constants.MAINNET_API_URL, skip_ws=False)
+        _ws_install_diag(info)      # v4.645
         # v4.99 — FIX BUG CRITIQUE : wallet_address est un compte NORMAL,
         # pas un vault Hyperliquid (fonctionnalite distincte, pools de fonds
         # partages) — le passer en tant que vault_address causait un rejet
@@ -4661,6 +4788,7 @@ class BotEngine:
             "in_hours": is_trading_hours(self.cfg),
             "ws_connected": self.info is not None,
             "ws_healthy": self._is_ws_healthy(),
+            "ws_diag": self.ws_diag(),
             "h24": {"trades": h24_trades, "pnl": h24_pnl, "win_rate": h24_wr},
             "states": {
                 sym: {
@@ -5360,7 +5488,7 @@ class BotEngine:
         """v4.264 — mode REEL (paper/live) d une position : celui memorise a
         son ouverture. Repli sur le reglage courant de sa strategie pour les
         positions anciennes sans cette information."""
-        if (pos or {}).get("strategy") in ("forex_scalp", "forex_swing", "swing_support", "trend_follow"):      # v4.353 / v4.361 / v4.362 / v4.365 : PAPER par construction
+        if (pos or {}).get("strategy") in ("forex_scalp", "forex_swing", "swing_support"):      # v4.353 / v4.361 / v4.362 : PAPER par construction (v4.499 : Tendance retiree, son mode est memorise a l ouverture)
             return "paper"
         recorded = (pos or {}).get("effective_mode")
         if recorded in ("paper", "live"):
@@ -5380,8 +5508,10 @@ class BotEngine:
         (FUNDING_MODE_LIVE_ALLOWED) s applique TOUJOURS en plus, meme si
         cette fonction renvoie "live" pour funding_contrarian — double
         protection, pas de retrait de securite existante."""
-        if strategy in ("forex_scalp", "forex_swing", "swing_support", "trend_follow"):         # v4.353 / v4.361 / v4.362 / v4.365 : PAPER par construction
+        if strategy in ("forex_scalp", "forex_swing", "swing_support"):         # v4.353 / v4.361 / v4.362 : PAPER par construction
             return "paper"
+        if strategy == "trend_follow":      # v4.498 : Tendance peut passer en reel, sur interrupteur explicite (TRENDF_LIVE_ON, 0 par defaut)
+            return "live" if (int(self.cfg.get("TRENDF_LIVE_ON", 0) or 0) and getattr(self, "exchange", None) is not None) else "paper"
         override = self.cfg.get("STRATEGY_MODE_OVERRIDE", {}).get(strategy)
         if override in ("paper", "live"):
             return override
@@ -5516,12 +5646,34 @@ class BotEngine:
         PRESSION DIRECTIONNELLE reelle (qui frappe le marche, pas
         seulement combien). Retourne une liste de dicts bruts, ou [] en
         cas d echec."""
+        now_ts0 = time.time()
+        if now_ts0 < getattr(self, "_rest_trades_pause_until", 0):      # v4.648 : pause apres un 429 (limite de debit Hyperliquid) : aucun appel
+            return []
+        win = getattr(self, "_rest_trades_calls", None)
+        if win is None:
+            win = self._rest_trades_calls = deque()
+        while win and now_ts0 - win[0] > 60:
+            win.popleft()
+        if len(win) >= int(self.cfg.get("TRADE_FLOW_REST_MAX_PER_MIN", 15)):      # v4.648 : budget d appels REST de repli par minute (chaque appel info pese ~20 sur 1200 / min / IP)
+            return []
+        win.append(now_ts0)
         try:
             raw = self.info.post("/info", {"type": "recentTrades", "coin": ticker})
+            self._rest_trades_429 = 0
             if not raw or not isinstance(raw, list):
                 return []
             return [{"sz": r.get("sz"), "side": r.get("side"), "t": r.get("time")} for r in raw[:count]]
         except Exception as e:
+            _is429 = (getattr(e, "args", None) and e.args and e.args[0] == 429) or "429" in str(e)[:12]
+            if _is429:      # v4.648 : limite de debit : pause croissante 30, 60, 120... 600 s au lieu de marteler l API (qui pourrait aussi refuser des ordres / prix)
+                n429 = int(getattr(self, "_rest_trades_429", 0)) + 1
+                self._rest_trades_429 = n429
+                pause = min(600, 30 * (2 ** (n429 - 1)))
+                self._rest_trades_pause_until = time.time() + pause
+                if time.time() - getattr(self, "_rest_429_logged", 0) > 300:
+                    self._rest_429_logged = time.time()
+                    self.emit("log", {"msg": f"⚠️ Limite de debit Hyperliquid (429) sur le flux de transactions REST : pause {pause}s ; flux WebSocket vivant = {self._trade_flow_ws_alive()}.", "level": "warn"})
+                return []
             # v4.262 — SUR DEMANDE EXPLICITE : rendu VISIBLE dans l
             # interface (pas seulement les logs bruts Railway, que l
             # utilisateur ne consulte pas systematiquement) — throttle a
@@ -5596,6 +5748,11 @@ class BotEngine:
             return False
         dead_after = self.cfg.get("TRADE_FLOW_WS_DEAD_SEC", 120)
         last_any = getattr(self, "_ws_trades_last_any", None)
+        if last_any is not None and time.time() - last_any >= dead_after and not getattr(self, "_ws_trades_dead_logged", False):
+            self._ws_trades_dead_logged = True      # v4.648 : une seule fois par coupure : le flux de transactions WebSocket est considere mort, le repli REST demarre
+            self.emit("log", {"msg": f"⚠️ Flux de transactions WebSocket muet depuis {time.time() - last_any:.0f}s — repli REST limite (budget {self.cfg.get('TRADE_FLOW_REST_MAX_PER_MIN', 15)} appels/min).", "level": "warn"})
+        if last_any is not None and time.time() - last_any < dead_after:
+            self._ws_trades_dead_logged = False
         if last_any is None:
             # abonnement recent : on laisse le temps aux premieres donnees
             return time.time() - subscribed_at < dead_after
@@ -5615,7 +5772,7 @@ class BotEngine:
             if cache is None:
                 cache = self._rest_trades_cache = {}
             hit = cache.get(ticker)
-            if hit and time.time() - hit[0] < 20:
+            if hit and time.time() - hit[0] < 45:      # v4.648 : 20 -> 45 s
                 source = hit[1]
             else:
                 source = self._fetch_recent_trades(ticker, count=2000)
@@ -7233,11 +7390,30 @@ class BotEngine:
                 ws_trades_subscribed += 1
             except Exception as e:
                 print(f"[WS-TRADES] Echec abonnement flux transactions pour {tf_ticker} : {e}")
+        try:      # v4.639 : carnet d ordres BTC / ETH / PAXG (nSigFigs 4 : profondeur utile), a chaque (re)connexion
+            if BookRecorder is not None and int(float(self.cfg.get("BOOK_RECORDER_ON", 1) or 0)):
+                bc = [x.strip() for x in str(self.cfg.get("BOOK_RECORDER_COINS", "")).split(",") if x.strip()]
+                if bc:
+                    if getattr(self, "book_recorder", None) is None:
+                        self.book_recorder = BookRecorder(bc)
+                    for coin_b in bc:
+                        self.info.subscribe({"type": "l2Book", "coin": coin_b, "nSigFigs": 4}, self._on_ws_book)
+        except Exception as e:
+            print(f"[CARNET] abonnement ignore : {e}")
         self._ws_trades_subscribed_at = time.time()
         if ws_trades_subscribed > 0:
             self.emit("log", {"msg": f"Flux de transactions temps reel actif ({ws_trades_subscribed}/{len(trade_flow_tickers)} actifs, fenetre {self.cfg.get('TRADE_FLOW_WINDOW_SEC', 180)}s).", "level": "ok"})
         else:
             self.emit("log", {"msg": "⚠️ Flux de transactions WebSocket indisponible — repli sur requetes REST.", "level": "warn"})
+
+    def _on_ws_book(self, msg):
+        """v4.639 — callback WebSocket l2Book (mesure seule, ne leve jamais d exception)."""
+        try:
+            rec = getattr(self, "book_recorder", None)
+            if rec is not None:
+                rec.on_book(msg, int(time.time() * 1000))
+        except Exception:
+            pass
 
     def _on_ws_trades(self, msg):
         """v4.263 — SUR DEMANDE EXPLICITE : callback WebSocket Hyperliquid
@@ -7265,7 +7441,9 @@ class BotEngine:
                 if self.cfg.get("FLOW_RECORDER_ENABLED", 1):
                     rec = getattr(self, "flow_recorder", None)
                     if rec is None:
-                        rec = self.flow_recorder = FlowRecorder(big_usd=self.cfg.get("FLOW_RECORDER_BIG_TRADE_USD", 5000.0))
+                        rec = self.flow_recorder = FlowRecorder(big_usd=self.cfg.get("FLOW_RECORDER_BIG_TRADE_USD", 5000.0),
+                                                                fp_coins=[x.strip() for x in str(self.cfg.get("FLOW_FOOTPRINT_COINS", "")).split(",") if x.strip()],
+                                                                fp_bin_pct=float(self.cfg.get("FLOW_FOOTPRINT_BIN_PCT", 0.05) or 0.05))
                     rec.on_trades(data, now_ms)
             except Exception as e:
                 print(f"[FLUX-ENREGISTREUR] erreur ignoree : {e}")
@@ -7372,7 +7550,7 @@ class BotEngine:
                 if price <= 0:
                     continue
                 state.current_price = price
-                self._manage_position(slot_key, price, state)
+                self._manage_safe(slot_key, price, state)      # v4.621 : une erreur sur une position n arrete plus la boucle
 
             # v4.121/v4.145 — SUR DEMANDE EXPLICITE : gere aussi, EN
             # PARALLELE, les positions Accumulation (emplacement separe de
@@ -7394,7 +7572,7 @@ class BotEngine:
                 if price <= 0:
                     continue
                 accum_state.current_price = price
-                self._manage_position(slot_key, price, accum_state)
+                self._manage_safe(slot_key, price, accum_state)
             self._manual_tick()  # v4.273 — positions et ordres programmes manuels
         except Exception as e:
             print(f"[WS] Erreur traitement flux allMids : {e}")
@@ -7462,7 +7640,7 @@ class BotEngine:
                 if price <= 0:
                     continue
                 state.current_price = price
-                self._manage_position(slot_key, price, state)
+                self._manage_safe(slot_key, price, state)
             self._manual_tick()  # v4.273
         except Exception as e:
             print(f"[WS-FOREX] Erreur traitement flux allMids (dex xyz) : {e}")
@@ -7470,7 +7648,9 @@ class BotEngine:
     def _is_ws_healthy(self):
         """True si le WebSocket est abonne ET a recu un tick recemment
         (moins de WS_STALE_AFTER_SEC secondes)."""
-        stale_after = self.cfg.get("WS_STALE_AFTER_SEC", 20)
+        stale_after = self.cfg.get("WS_STALE_AFTER_SEC", 10)
+        if _WS_DIAG.get("closed_at") is not None:      # v4.645 : le SDK a signale la fermeture : pas la peine d attendre le delai
+            return False
         return (
             self._ws_subscribed
             and self._last_ws_tick is not None
@@ -7510,6 +7690,30 @@ class BotEngine:
         except Exception as e:
             print(f"[FUNDING] Erreur rafraichissement funding rate : {e} — cache precedent conserve.")
 
+    def _peak_lock_close(self, state, pos, price, pnl_pct, ticker, symbol, mode):
+        """v4.554 — VERROU DU PIC : des que le gain maximal atteint PEAK_LOCK_ARM_PCT (1 %), on ne laisse pas le gain retomber sous PEAK_LOCK_FRACTION (80 %)
+        du pic. Memes regles en paper et en live (v4.555). Retourne True si la position a ete fermee (ou si la fermeture est a reessayer)."""
+        cfg = self.cfg
+        if not int(cfg.get("PEAK_LOCK_ON", 1)):
+            return False
+        arm, frac = float(cfg.get("PEAK_LOCK_ARM_PCT", 1.0) or 0), float(cfg.get("PEAK_LOCK_FRACTION", 0.8) or 0)
+        peak = max(pos.get("pk_peak") or 0.0, pnl_pct)
+        pos["pk_peak"] = peak
+        if arm <= 0 or frac <= 0 or peak < arm or pnl_pct > frac * peak:
+            return False
+        _result = self._safe_close_position(state, price, "VERROU DU PIC", ticker, pos, symbol, mode)
+        if _result is None:
+            return True
+        pnl, _, trade = _result
+        self.emit("trade", trade)
+        if pnl > 0:
+            self._register_win(ticker)
+        else:
+            self._register_max_loss(ticker, pos.get("confidence"))
+        self.emit("log", {"msg": f"[{ticker}] 🔒 Verrou du pic : pic +{peak:.2f}% , sortie a +{pnl_pct:.2f}% (>= {frac * 100:.0f} % du pic) @ ${price:.4f} | PnL: ${pnl:.2f}", "level": "info"})
+        self._save_open_positions()
+        return True
+
     def _forex_dynamic_sl(self, state, pos, price, pnl_pct, ticker, symbol, mode):
         """v4.336 — STOP LOSS DYNAMIQUE (Forex). Retourne True si la position a ete
         fermee ce cycle (ou si une fermeture est en cours de nouvelle tentative).
@@ -7531,7 +7735,10 @@ class BotEngine:
                 tol = atr_abs / price * 100 * cfg.get("TTP_ATR_TOLERANCE_MULTIPLIER", 1.0)
             else:
                 tol = cfg.get("FOREX_DSL_FALLBACK_TOL_PCT", 0.08)
-            dist = max(tol, peak * cfg.get("FOREX_DSL_TRAIL_FRACTION", 0.40))
+            _fr = cfg.get("FOREX_DSL_TRAIL_FRACTION", 0.40)
+            if peak >= cfg.get("FOREX_DSL_WIDE_FROM_PCT", 0.30):      # v4.554 : suiveur plus large sur les trades qui marchent
+                _fr = max(_fr, cfg.get("FOREX_DSL_TRAIL_FRACTION_WIDE", 0.60))
+            dist = max(tol, peak * _fr)
             floor_pct = max(cfg.get("FOREX_DSL_FEE_PAD_PCT", 0.10), peak - dist)
             new_sl = entry * (1 + floor_pct / 100) if long_side else entry * (1 - floor_pct / 100)
             cur = pos.get("dsl_sl")
@@ -7668,7 +7875,49 @@ class BotEngine:
         except Exception as e:
             print(f"[ASSET-WIN-RATE] Erreur rafraichissement : {e} — cache precedent conserve.")
 
+    def ws_diag(self):
+        """v4.645 : etat du WebSocket (lecture seule) : age de la connexion, messages, temps de traitement, dernieres coupures."""
+        try:
+            n = _WS_DIAG["msgs"]
+            now = time.time()
+            return {"gen": _WS_DIAG["gen"], "age_s": round(now - _WS_DIAG["opened_at"]) if _WS_DIAG["opened_at"] else None,
+                    "msgs": n, "moy_ms": round(_WS_DIAG["sum_ms"] / n, 2) if n else None, "max_ms": round(_WS_DIAG["max_ms"], 1), "lents_200ms": _WS_DIAG["slow"],
+                    "dernier_msg_il_y_a_s": round(now - _WS_DIAG["last_msg"], 1) if _WS_DIAG["last_msg"] else None,
+                    "flux_trades_ws_vivant": self._trade_flow_ws_alive(), "dernier_trade_ws_il_y_a_s": round(now - self._ws_trades_last_any, 1) if getattr(self, "_ws_trades_last_any", None) else None,
+                    "pause_rest_jusqu_a": getattr(self, "_rest_trades_pause_until", 0) or None,
+                    "reconnexions": getattr(self, "_ws_reconn_ok", 0), "echecs": getattr(self, "_ws_reconn_fail", 0),
+                    "evenements": [{"t": e["ts"], "kind": e["kind"], "text": e["text"]} for e in list(_WS_DIAG["events"])[-8:]]}
+        except Exception:
+            return {}
+
+    def _start_ws_watchdog(self):
+        """v4.645 : veille dediee (toutes les 2 s), independante du cycle de 10 s, qui bloque parfois sur le reseau : detection et reconnexion plus rapides."""
+        if getattr(self, "_ws_watchdog_started", False):
+            return
+        self._ws_watchdog_started = True
+
+        def _loop():
+            while True:
+                time.sleep(2)
+                try:
+                    self._check_ws_health_alert()
+                except Exception:
+                    pass
+        threading.Thread(target=_loop, name="ws-watchdog", daemon=True).start()
+
     def _check_ws_health_alert(self):
+        """Verrouille l appel (cycle + veille) : un seul controle a la fois, jamais deux reconnexions en parallele."""
+        lock = getattr(self, "_ws_check_lock", None)
+        if lock is None:
+            lock = self._ws_check_lock = threading.Lock()
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            self._ws_check_impl()
+        finally:
+            lock.release()
+
+    def _ws_check_impl(self):
         """ALARME WebSocket — appelee une fois par cycle depuis _run.
         Detecte les TRANSITIONS de sante (sain -> defaillant, defaillant ->
         retabli) et emet un log bien visible a chaque changement d etat
@@ -7711,9 +7960,21 @@ class BotEngine:
             self._ws_unhealthy_since = None
             self._ws_fresh_collection_forced = False
 
+        try:      # v4.645 : coupures signalees par le SDK, inscrites au journal (cause = code / message de fermeture)
+            seen = getattr(self, "_ws_ev_seen", 0)
+            for e in list(_WS_DIAG["events"]):
+                if e["seq"] > seen:
+                    self._ws_ev_seen = e["seq"]
+                    self.emit("log", {"msg": f"🔌 WebSocket : {e['text']}", "level": "warn"})
+        except Exception:
+            pass
+        if healthy:
+            self._ws_retry_n = 0
         if not healthy:
-            if self._last_ws_reconnect_attempt is None or (now_ts - self._last_ws_reconnect_attempt) >= 60:
+            _delay = min(60, 3 * (2 ** int(getattr(self, "_ws_retry_n", 0))))      # v4.645 : 3, 6, 12, 24, 48, 60 s (avant : 60 s fixes)
+            if self._last_ws_reconnect_attempt is None or (now_ts - self._last_ws_reconnect_attempt) >= _delay:
                 self._last_ws_reconnect_attempt = now_ts
+                self._ws_retry_n = int(getattr(self, "_ws_retry_n", 0)) + 1
                 try:
                     # v3.2 — FIX : un simple re-abonnement (self.info.subscribe)
                     # sur le MEME objet Info ne recree pas de connexion
@@ -7725,8 +7986,11 @@ class BotEngine:
                     new_info, new_exchange, conn_error = connect_hyperliquid(cfg["PRIVATE_KEY"], cfg["WALLET_ADDRESS"])
                     if conn_error:
                         raise RuntimeError(conn_error)
+                    _old_info = self.info
                     self.info = new_info
                     self.exchange = new_exchange
+                    threading.Thread(target=_ws_stop_info, args=(_old_info,), daemon=True).start()      # v4.645 : ferme l ancienne connexion (elle restait ouverte)
+                    self._ws_reconn_ok = getattr(self, "_ws_reconn_ok", 0) + 1
                     self.info.subscribe({"type": "allMids"}, self._on_ws_allmids)
                     try:
                         self.info.subscribe({"type": "allMids", "dex": "xyz"}, self._on_ws_allmids_forex)
@@ -7745,7 +8009,8 @@ class BotEngine:
                     self.emit("log", {"msg": msg, "level": "warn"})
                     self.emit("ws_event", {"kind": "reconnect_success", "message": msg})
                 except Exception as e:
-                    msg = f"🔄 Echec de la reconnexion WebSocket : {e} — nouvelle tentative dans 60s."
+                    self._ws_reconn_fail = getattr(self, "_ws_reconn_fail", 0) + 1
+                    msg = f"🔄 Echec de la reconnexion WebSocket : {e} — nouvelle tentative dans {min(60, 3 * (2 ** int(getattr(self, '_ws_retry_n', 0))))}s."
                     self.emit("log", {"msg": msg, "level": "warn"})
                     self.emit("ws_event", {"kind": "reconnect_failed", "message": msg})
 
@@ -7817,6 +8082,36 @@ class BotEngine:
             return {}
         return result.get("value", {})
 
+    def _process_timed(self, sym, price):
+        """v4.605 (MESURE SEULE) : meme chose que _process_with_timeout, en notant la duree par actif (plus lents affiches dans l etat du serveur)."""
+        t0 = time.perf_counter()
+        try:
+            return self._process_with_timeout(sym, price)
+        finally:
+            try:
+                d = getattr(self, "_sym_t", None)
+                if d is None:
+                    d = self._sym_t = {}
+                dt = time.perf_counter() - t0
+                v = d.get(sym)
+                d[sym] = [dt, (v[1] * 0.8 + dt * 0.2) if v else dt, time.time()]      # derniere duree, moyenne mobile, date
+            except Exception:
+                pass
+
+    def proc_stats(self):
+        """v4.605 : actifs les plus lents a analyser (moyenne mobile sur les cycles recents) ; diagnostic seulement."""
+        d = dict(getattr(self, "_sym_t", None) or {})
+        if not d:
+            return None
+        now = time.time()
+        L = [(k, v[1], v[0]) for k, v in d.items() if now - v[2] < 600]
+        if not L:
+            return None
+        tot = sum(x[1] for x in L)
+        top = sorted(L, key=lambda x: -x[1])[:5]
+        return {"n": len(L), "total_s": round(tot, 1), "top": [{"t": ticker_from_slot_key(k), "avg_s": round(a, 2), "last_s": round(l, 2)} for k, a, l in top],
+                "top5_share_pct": round(sum(x[1] for x in top) / tot * 100) if tot > 0 else None}
+
     def _process_with_timeout(self, sym, price):
         """Wrapper de securite autour de _process : execute le traitement
         complet d un symbole (indicateurs, filtres, CPI, entree) dans un
@@ -7862,6 +8157,54 @@ class BotEngine:
             })
             if sym in self.states:
                 self._set_gate_blocked(self.states[sym], price, f"erreur de traitement : {type(error_holder['error']).__name__}: {error_holder['error']}")
+
+    # ---- v4.580 : duree des etapes du cycle principal (diagnostic seulement : aucune decision n en depend) ----
+    def _cy_begin(self):
+        self._cy_steps = {}
+        self._cy_last = self._cy_t0 = time.perf_counter()
+
+    def _cy_mark(self, name):
+        try:
+            now = time.perf_counter()
+            last = getattr(self, "_cy_last", None)
+            if last is not None:
+                d = getattr(self, "_cy_steps", None)
+                if d is not None:
+                    d[name] = d.get(name, 0.0) + (now - last)
+            self._cy_last = now
+        except Exception:
+            pass
+
+    def _cy_end(self):
+        try:
+            now = time.perf_counter()
+            total = now - getattr(self, "_cy_t0", now)
+            steps = dict(getattr(self, "_cy_steps", {}) or {})
+            slow = max(steps.items(), key=lambda kv: kv[1]) if steps else ("?", 0.0)
+            hist = getattr(self, "_cy_hist", None)
+            if hist is None:
+                from collections import deque as _dq
+                hist = self._cy_hist = _dq(maxlen=400)
+            hist.append((time.time(), total, slow[0], slow[1]))
+            if total > 30 and time.time() - getattr(self, "_cy_log_ts", 0) > 120:
+                self._cy_log_ts = time.time()
+                top = sorted(steps.items(), key=lambda kv: -kv[1])[:3]
+                print(f"[CYCLE LENT] {total:.1f} s : " + " | ".join(f"{k} {v:.1f} s" for k, v in top))
+        except Exception:
+            pass
+
+    def cycle_stats(self):
+        hist = list(getattr(self, "_cy_hist", []) or [])
+        if not hist:
+            return None
+        now = time.time()
+        rec = [h for h in hist if now - h[0] <= 1800]
+        if not rec:
+            rec = hist[-1:]
+        worst = max(rec, key=lambda h: h[1])
+        return {"last_s": round(hist[-1][1], 1), "avg_30min_s": round(sum(h[1] for h in rec) / len(rec), 1),
+                "max_30min_s": round(worst[1], 1), "slowest_step": worst[2], "slowest_step_s": round(worst[3], 1),
+                "n_30min": len(rec), "n_over_30s": sum(1 for h in rec if h[1] > 30)}
 
     def _run(self):
         cfg = self.cfg
@@ -8048,25 +8391,39 @@ class BotEngine:
         while self.running:
             try:
                 self.cycle += 1
+                self._cy_begin()      # v4.580 : mesure de la duree de chaque etape du cycle (diagnostic seulement)
+                self._start_ws_watchdog()      # v4.645
                 self._check_ws_health_alert()
+                self._cy_mark("alerte WebSocket")
                 self._refresh_funding_rates_if_due()  # v4.33
+                self._cy_mark("funding")
                 self._refresh_asset_win_rates_if_due()  # v4.314
+                self._cy_mark("taux de gain par actif")
                 self._blocked_followups_if_due()  # v4.338
+                self._cy_mark("suivi des blocages")
                 self._refresh_held_mtf_data()  # v4.341
+                self._cy_mark("donnees multi-echelles")
                 self._flow_recorder_flush_if_due()  # v4.349
+                self._cy_mark("enregistreur de flux")
                 try:                                  # v4.353 — scalp Forex : jamais bloquant pour le reste du cycle
                     self._scalp_cycle()
+                    self._cy_mark("scalp forex")
                     self._scalp_journal_eval_if_due()
                     self._fxswing_cycle()               # v4.361
+                    self._cy_mark("swing FX")
                     self._swing_journal_eval_if_due()   # v4.359
                     self._supsw_cycle()                 # v4.362
+                    self._cy_mark("swing support")
                     self._supsw_eval_if_due()           # v4.362
                     self._trendf_cycle()                # v4.365
+                    self._cy_mark("trend FX")
                     self._trendf_eval_if_due()          # v4.365
                 except Exception as _e_sc:
                     print(f"[SCALP] cycle ignore : {type(_e_sc).__name__}: {_e_sc}")
                 self._decay_confidence_thresholds()
+                self._cy_mark("seuils de confiance")
                 prices = self._get_prices_with_timeout(cfg.get("PRICE_FETCH_TIMEOUT_SEC", 10))
+                self._cy_mark("prix (reseau)")
                 in_hours = is_trading_hours(cfg)
 
                 # v3.2 — DIAGNOSTIC : verifie explicitement combien de prix (sur
@@ -8129,7 +8486,7 @@ class BotEngine:
                 forex_syms_fallback = set(cfg.get("FOREX_MODE_SYMBOLS", []))
                 for sym in cfg["SYMBOLS"]:
                     if sym in prices:
-                        self._process_with_timeout(sym, prices[sym])
+                        self._process_timed(sym, prices[sym])
                         continue
                     processed = False
                     if ticker_from_slot_key(sym) in forex_syms_fallback and isinstance(self.all_mids, dict):
@@ -8138,7 +8495,7 @@ class BotEngine:
                             try:
                                 fallback_price = float(fallback_price)
                                 if fallback_price > 0:
-                                    self._process_with_timeout(sym, fallback_price)
+                                    self._process_timed(sym, fallback_price)
                                     processed = True
                             except (TypeError, ValueError):
                                 pass
@@ -8147,22 +8504,31 @@ class BotEngine:
                         # jamais traite faute de prix (cas typique : DEX xyz).
                         dex_note = f" (DEX {_dex_of(ticker_from_slot_key(sym))})" if _dex_of(ticker_from_slot_key(sym)) else ""
                         self._set_gate_blocked(self.states[sym], None, f"prix indisponible{dex_note} — actif non analyse ce cycle")
+                self._cy_mark("analyse des actifs")
                 self._finalize_pending_candidates()
                 self._finalize_pending_accumulation_candidates()
                 self._finalize_pending_funding_candidates()
                 self._finalize_pending_spot_accum_candidates()
                 self._maybe_start_trade_followups()  # v4.265 — hors du fil de trading
+                self._cy_mark("suivis de trades")
                 self._maybe_start_live_sync()  # v4.292 — controle bot <-> Hyperliquid (fil separe)
+                self._cy_mark("synchro live")
                 if getattr(self, "manual", None) is not None:
                     try:
                         self.manual.on_cycle()  # v4.273 — expirations + secours si WebSocket muet
+                        self._cy_mark("module manuel et ordres sur zone")
                     except Exception as e_man:
                         print(f"[MANUEL] Erreur cycle : {e_man}")
 
                 self._save_open_positions()
+                self._cy_mark("enregistrement positions")
                 self._save_confidence_thresholds()
                 self._save_indicator_state()
+                self._cy_mark("enregistrement seuils et indicateurs")
                 self._send_snapshot()
+                self._cy_mark("envoi de l etat")
+                self._last_cycle_ts = time.time()      # v4.515 : visible dans le statut serveur
+                self._cy_end()
                 time.sleep(cfg["CYCLE_INTERVAL"])
             except Exception as e:
                 # v3.2 — FILET DE SECURITE CRITIQUE : sans ce try/except, une
@@ -8181,6 +8547,42 @@ class BotEngine:
                 time.sleep(cfg.get("CYCLE_INTERVAL", 10))
 
         self.emit("stopped", {})
+
+    def _check_modules(self):
+        """v4.622 — alerte au demarrage si un module deploye est plus ancien que bot_engine.py (cas v4.616 : trend_follow.py sans lock_stops)."""
+        manq = [n for n in ("trail_stop", "lock_stops", "trend_end") if not hasattr(trf, n)]
+        if manq:
+            print(f"[ALERTE] trend_follow.py est une ancienne version : fonctions absentes {manq} -> deposer trend_follow.py")
+            try:
+                self.emit("log", {"msg": f"⚠️ trend_follow.py obsolète (fonctions absentes : {', '.join(manq)}) — dépose le fichier de A_DEPOSER_MODIFIES", "level": "error"})
+            except Exception:
+                pass
+
+    def _manage_safe(self, symbol, price, state):
+        """v4.621 — la gestion d UNE position ne doit jamais empecher celle des autres : avant, une erreur levee par une position
+        interrompait toute la boucle des prix (les positions suivantes n etaient plus gerees, l erreur n apparaissait que dans la console).
+        L erreur est maintenant isolee, journalisee dans l application (une fois par minute et par actif) et gardee sur la position."""
+        try:
+            self._manage_position(symbol, price, state)
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}"
+            try:
+                if state.position is not None:
+                    state.position["manage_err"] = msg[:160]
+            except Exception:
+                pass
+            errs = getattr(self, "_manage_err_log", None)
+            if errs is None:
+                errs = self._manage_err_log = {}
+            now = time.time()
+            if now - errs.get(symbol, 0) > 60:
+                errs[symbol] = now
+                tk = ticker_from_slot_key(symbol)
+                print(f"[GESTION] erreur sur {tk} ({symbol}) : {msg}")
+                try:
+                    self.emit("log", {"msg": f"[{tk}] ⚠️ Erreur de gestion de la position (les autres positions continuent) : {msg[:140]}", "level": "warn"})
+                except Exception:
+                    pass
 
     def _manage_position(self, symbol, price, state):
         """Wrapper thread-safe : _manage_position_impl peut etre appelee soit
@@ -8494,6 +8896,8 @@ class BotEngine:
                         self._save_open_positions()
                         self._persist_capital_snapshot()
                         return
+            if self._peak_lock_close(state, pos, price, pnl_pct, ticker, symbol, mode):      # v4.554
+                return
             if _forex_dsl_on and self._forex_dynamic_sl(state, pos, price, pnl_pct, ticker, symbol, mode):
                 return
 
@@ -9280,6 +9684,19 @@ class BotEngine:
                     self._save_open_positions()
                     self._persist_capital_snapshot()
                     return
+            if (cfg.get("FUNDING_BE_ON", 0) and not state.spot_accum_armed and peak_f >= cfg.get("FUNDING_BE_ARM_PCT", 0.2)
+                    and pnl_pct <= cfg.get("FUNDING_BE_LOCK_PCT", 0.05)):      # v4.499 : stop au seuil de rentabilite (paper et reel)
+                _result = self._safe_close_position(state, price, "FUNDING STOP RENTABILITE", ticker, pos, symbol, mode)
+                if _result is None:
+                    return
+                pnl, _, trade = _result
+                self.emit("trade", trade)
+                if pnl > 0:
+                    self._register_win(ticker)
+                self.emit("log", {"msg": f"[{ticker}] 💰 Funding : stop au seuil de rentabilite (pic +{peak_f:.2f}% -> +{pnl_pct:.2f}%) @ ${price:.4f} | PnL: ${pnl:.2f}", "level": "win" if pnl > 0 else "loss"})
+                self._save_open_positions()
+                self._persist_capital_snapshot()
+                return
             if peak_f >= arm_pct_funding:
                 if not state.spot_accum_armed:
                     state.spot_accum_armed = True
@@ -10914,12 +11331,16 @@ class BotEngine:
         now = time.time()
         bucket = int((now - 10) // sec)
         hit = cache.get(key)
-        if hit and (hit[0] == bucket or cache_only):
+        # v4.506 : le cache est partage par (actif, unite) ; un premier appel avec peu de bougies (ex. 30) privait les suivants (ex. 60) de
+        # l historique demande (BTC / ETH « historique insuffisant » au Scalp). On recharge si le cache a ete rempli avec moins que demande.
+        have_n = meta_all.get(key, {}).get("n", 0)
+        if hit and (cache_only or (hit[0] == bucket and have_n >= count)):
             return hit[1]
         out = hit[1] if hit else []
         if cache_only:
             return out
         meta = meta_all.setdefault(key, {})
+        count = max(count, int(meta.get("n", 0) or 0))
         if meta.get("wait_bucket") == bucket and now < meta.get("retry_at", 0):
             return out          # temporisation en cours (donnees en retard ou echec recent)
         if meta.get("wait_bucket") != bucket:
@@ -10931,12 +11352,23 @@ class BotEngine:
             end_ms = int(now * 1000)
             raw = self.info.post("/info", {"type": "candleSnapshot", "req": {
                 "coin": ticker, "interval": tf, "startTime": end_ms - (count + 1) * sec * 1000, "endTime": end_ms}})
+            if (not isinstance(raw, list) or not raw) and count > 40:      # v4.556 : reponse vide (marche recent / HIP-3) : on retente sur une fenetre courte
+                meta["last_raw"] = repr(raw)[:100]
+                if not meta.get("empty_logged"):
+                    meta["empty_logged"] = True
+                    print(f"[MTF] {ticker} {tf} : reponse Hyperliquid vide sur {count} bougies ({meta['last_raw']}) — nouvel essai sur 40 bougies")
+                raw2 = self.info.post("/info", {"type": "candleSnapshot", "req": {
+                    "coin": ticker, "interval": tf, "startTime": end_ms - 41 * sec * 1000, "endTime": end_ms}})
+                if isinstance(raw2, list) and raw2:
+                    raw = raw2
+                    meta["short_window"] = True
             if isinstance(raw, list) and raw:
                 out = [{"t": int(c["t"]), "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]),
                         "c": float(c["c"]), "v": float(c.get("v", 0))} for c in raw if int(c.get("T", 0)) <= end_ms]
                 complete = self._mtf_is_complete(sec, out, end_ms)
                 if complete or meta["tries"] >= self.cfg.get("MTF_FETCH_MAX_TRIES", 3):
                     cache[key] = (bucket, out)
+                    meta["n"] = count
                     meta["accepted_incomplete"] = not complete
                     if not complete:
                         print(f"[MTF] {ticker} {tf} : derniere bougie cloturee toujours absente apres {meta['tries']} essais — donnees acceptees en l etat")
@@ -11010,11 +11442,19 @@ class BotEngine:
         name, extreme = mtf.candle_signal(lower, side)
         if not name and cfg.get("FXSWING_DOUBLE_PATTERN", 1):
             name, extreme = mtf.double_pattern(lower, side)
+        via_1m, age_1m = False, None
+        if not name and int(cfg.get("FXSWING_1M_ON", 1)):      # v4.558 : rejet confirme sur bougies 1 min dans la zone Daily
+            try:
+                c1m = self._mtf_candles(ticker, "1m", 40)
+                name, extreme, age_1m = mtf.rejection_1m(c1m, side, zone, v["tolerance"], now, n=int(cfg.get("FXSWING_1M_BARS", 15)))
+            except Exception:
+                name, extreme, age_1m = None, None, None
+            via_1m = bool(name)
         if not name:
-            return None, f"prix dans la zone de {kind} Daily {self._zone_txt(zone)} — attente d un signal de bougie ou de figure H4", False
-        age = now - (lower[-1]["t"] / 1000 + self._TF_SEC.get(v["lower_tf"], 14400))
+            return None, f"prix dans la zone de {kind} Daily {self._zone_txt(zone)} — attente d un signal de bougie ou de figure H4 (ou d un rejet confirme sur 1 min)", False
+        age = age_1m if via_1m else now - (lower[-1]["t"] / 1000 + self._TF_SEC.get(v["lower_tf"], 14400))
         info = (zone, target, extreme, name, age)
-        if age > K["max_age"]:
+        if age > (float(cfg.get("FXSWING_1M_MAX_AGE_SEC", 300)) if via_1m else K["max_age"]):
             if (long_side and extreme <= zone["high"] + v["tolerance"]) or (not long_side and extreme >= zone["low"] - v["tolerance"]):
                 self._swing_log("forex_swing", ticker, long_side, price, zone, target, extreme, v, name, lower,
                                 "filtre : signal hors fenetre d entree (trop ancien)", age=age, force=True)
@@ -11033,7 +11473,8 @@ class BotEngine:
                 self._swing_log("forex_swing", ticker, long_side, price, zone, target, extreme, v, name, lower,
                                 "filtre : flux de transactions hostile", flow=flow, age=age, force=True)
                 return None, f"flux de transactions hostile ({flow:+.2f})", True
-        plan = mtf.plan_trade(side, price, zone, target, extreme, v["atr"])
+        # v4.558 : rejet 1 min = stop juste au-dela du rejet (extreme + marge), pas au-dela de toute la zone Daily (souvent large)
+        plan = mtf.plan_trade(side, price, ({"low": extreme, "high": extreme} if via_1m else zone), target, extreme, v["atr"])
         if not plan:
             self._swing_log("forex_swing", ticker, long_side, price, zone, target, extreme, v, name, lower,
                             "filtre : plan de trade invalide", flow=flow, age=age, force=True)
@@ -11918,6 +12359,7 @@ class BotEngine:
             "syms": self._trendf_symbols(),
             "allow_short": bool(c.get("TRENDF_ALLOW_SHORT", 1)), "risk_pct": float(c.get("TRENDF_RISK_PCT", 1.0)),
             "max_notional": float(c.get("TRENDF_MAX_NOTIONAL_USD", 60.0)), "lev": max(int(c.get("TRENDF_LEVERAGE", 3)), 1),
+            "live_max": float(c.get("TRENDF_LIVE_MAX_NOTIONAL_USD", 15.0)),
             "max_trades": int(c.get("TRENDF_MAX_TRADES", 3)), "stop_atr": float(c.get("TRENDF_STOP_ATR", 3.0)),
             "min_stop": float(c.get("TRENDF_MIN_STOP_PCT", 0.8)), "max_stop": float(c.get("TRENDF_MAX_STOP_PCT", 6.0)),
             "entry_mode": int(c.get("TRENDF_ENTRY_MODE", 0)), "break_bars": max(int(c.get("TRENDF_BREAK_BARS", 12)), 3),
@@ -11926,6 +12368,7 @@ class BotEngine:
             "cooldown": int(c.get("TRENDF_COOLDOWN_SEC", 14400)), "h4_exit": int(c.get("TRENDF_EXIT_H4_REVERSE", 1)),
             "ignore_reserve": bool(int(c.get("TRENDF_IGNORE_RESERVE", 0))), "req_h1": bool(int(c.get("TRENDF_REQUIRE_H1", 0))),
             "h1_exit": int(c.get("TRENDF_EXIT_H1", 0)), "lock_arm": float(c.get("TRENDF_LOCK_ARM_PCT", 0.0)), "lock_give": float(c.get("TRENDF_LOCK_GIVEBACK_PCT", 35.0)),
+            "fixed": float(c.get("TRENDF_FIXED_NOTIONAL_USD", 120.0)), "be_arm": float(c.get("TRENDF_BE_ARM_PCT", 3.0)), "trail_arm": float(c.get("TRENDF_TRAIL_ARM_PCT", 8.0)), "trail_tol": float(c.get("TRENDF_TRAIL_TOL_PCT", 1.0)), "lock2_arm": float(c.get("TRENDF_LOCK2_ARM_PCT", 6.0)), "cap": float(c.get("TRENDF_ADVERSE_CAP_PCT", 0.0)), "struct_on": int(c.get("TRENDF_STRUCT_EXIT_ON", 1)), "struct_n": int(c.get("TRENDF_STRUCT_BARS", 24)), "lock2_frac": float(c.get("TRENDF_LOCK2_FRAC", 0.7)),
             "slip": float(c.get("FOREX_SCALP_SLIPPAGE_PCT", 0.005)), "fee": float(c.get("FEE_ROUND_TRIP_PCT", 0.09)),
         }
 
@@ -11941,6 +12384,190 @@ class BotEngine:
                     n += 1
         return n
 
+    @staticmethod
+    def _trendf_etat(d1, h4, h1, m5):
+        """v4.626 — synthese D1 / H4 / H1 / M5 du point de vue du trade (pour / neutre / contre ; H1 et M5 : pour / contre). MESURE SEULE.
+        confirme : Daily plus pour, H4 et H1 contre | probable : H4 pas pour, H1 et M5 contre | etendu : H1 et M5 contre (D1 et H4 pour)
+        rebond : M5 contre, H1 pour | sain : tout pour | mixte : le reste."""
+        if None in (d1, h4, h1, m5):
+            return "inconnu"
+        if d1 != "pour" and h4 == "contre" and h1 == "contre":
+            return "confirme"
+        if h4 != "pour" and h1 == "contre" and m5 == "contre":
+            return "probable"
+        if h1 == "contre" and m5 == "contre":
+            return "etendu"
+        if m5 == "contre" and h1 == "pour":
+            return "rebond"
+        if d1 == "pour" and h4 == "pour" and h1 == "pour" and m5 == "pour":
+            return "sain"
+        return "mixte"
+
+    def _trendf_observe(self, ticker, pos):
+        """v4.625 — MESURE SEULE (aucune decision n en depend) : pendant un trade Tendance, enregistre le contexte a chaque changement
+        (H1, M5, H4 et flux de transactions du point de vue du trade) avec le gain et le pic du moment, pour tester plus tard si un
+        retournement H1 / M5 / flux annonce la fin d un rebond. Appele hors flux WebSocket (cycle de 30 s)."""
+        tf = pos.get("trendf")
+        if not tf:
+            return
+        side = pos["type"]
+        sgn = 1 if side == "long" else -1
+        entry = pos["entry"]
+        price = float((self.all_mids or {}).get(ticker) or 0)
+        if price <= 0:
+            return
+        now = time.time()
+        def lab(c, n=20):
+            if not c or len(c) < n + 2:
+                return None
+            cl = [x["c"] for x in c]
+            e = mtf.ema(cl, n)
+            return None if e is None else ("pour" if (cl[-1] - e) * sgn > 0 else "contre")
+        c1h = self._mtf_candles(ticker, "1h", 60)
+        c5 = self._mtf_candles(ticker, "5m", 60)
+        c4 = self._mtf_candles(ticker, "4h", 260)
+        try:
+            t4 = mtf.trend(c4)[0] if c4 and len(c4) >= 60 else None
+        except Exception:
+            t4 = None
+        want = trf.want_trend(side)
+        h4 = None if t4 is None else ("pour" if t4 == want else ("contre" if t4 in ("haussiere", "baissiere") else "neutre"))
+        try:
+            c1d = self._mtf_candles(ticker, "1d", 230)
+            t1 = mtf.trend(c1d)[0] if c1d and len(c1d) >= 60 else None
+        except Exception:
+            t1 = None
+        d1 = None if t1 is None else ("pour" if t1 == want else ("contre" if t1 in ("haussiere", "baissiere") else "neutre"))
+        try:
+            fl = self._compute_trade_flow_pressure(ticker, price)
+        except Exception:
+            fl = None
+        fv = None if fl is None else round(fl * sgn, 2)                      # > 0 : flux dans le sens du trade
+        fb = None if fv is None else ("pour" if fv > 0.2 else ("contre" if fv < -0.2 else "neutre"))
+        etat = self._trendf_etat(d1, h4, lab(c1h), lab(c5))
+        tf["etat"] = etat
+        st = (lab(c1h), lab(c5), h4, fb, d1, etat)
+        gain = round(sgn * (price - entry) / entry * 100, 3)
+        obs = tf.setdefault("obs", [])
+        last = obs[-1] if obs else None
+        if last is None or tuple(last.get("k", ())) != st or now - last["t"] >= 900:
+            obs.append({"t": int(now), "g": gain, "pk": round(tf.get("peak_pct", 0.0), 3), "h1": st[0], "m5": st[1], "h4": st[2], "fl": st[3], "fv": fv, "d1": d1, "et": etat, "k": list(st)})
+            if len(obs) > 80:
+                del obs[1:20]
+
+    def _zoneord_trend_observe(self):
+        """v4.630 — MESURE SEULE (aucune decision n en depend) : pour chaque trade Auto zone en mode tendance, enregistre le contexte (sequence des 4 dernieres
+        clotures H1 contre / pour, H1 et M5 contre l EMA20, H4, Daily, flux) avec le gain et le pic du moment, et le PREMIER passage de chaque signal de retournement
+        (sig_*_g / _pk / _min) : permet de juger plus tard si « 3 clotures H1 contre + H1 sous l EMA20 » (ou M5 / H4 / Daily) annonce la fin du trade avant le stop de -2 %.
+        Appele hors flux WebSocket (cycle de 30 s). Toute erreur est ignoree."""
+        mg = getattr(self, "manual", None)
+        if mg is None:
+            return
+        now = time.time()
+        for item in list(mg.items.values()):
+            try:
+                if not (item.get("zone_order") and item.get("trend_mode") and item.get("status") == "open"):
+                    continue
+                tk, side = item.get("ticker"), item.get("direction")
+                entry = float(item.get("entry_price") or 0)
+                price = float((self.all_mids or {}).get(tk) or 0)
+                if not tk or side not in ("long", "short") or entry <= 0 or price <= 0:
+                    continue
+                sgn = 1 if side == "long" else -1
+                def lab(c, n=20):
+                    if not c or len(c) < n + 2:
+                        return None
+                    cl_ = [x["c"] for x in c]
+                    e_ = mtf.ema(cl_, n)
+                    return None if e_ is None else ("pour" if (cl_[-1] - e_) * sgn > 0 else "contre")
+                c1h = self._mtf_candles(tk, "1h", 60)
+                c5 = self._mtf_candles(tk, "5m", 60)
+                seq, c3, c34 = None, None, None
+                if c1h and len(c1h) >= 6:
+                    cl = [x["c"] for x in c1h[-5:]]
+                    ag = [((cl[j] - cl[j - 1]) * sgn < 0) for j in range(1, 5)]
+                    seq = "".join("-" if a else "+" for a in ag)            # '-' = cloture H1 contre le trade (4 dernieres)
+                    c3 = all(ag[1:])
+                    c34 = sum(ag) >= 3 and ag[-1]
+                want = trf.want_trend(side)
+                try:
+                    c4 = self._mtf_candles(tk, "4h", 260)
+                    t4 = mtf.trend(c4)[0] if c4 and len(c4) >= 60 else None
+                except Exception:
+                    t4 = None
+                h4 = None if t4 is None else ("pour" if t4 == want else ("contre" if t4 in ("haussiere", "baissiere") else "neutre"))
+                try:
+                    c1d = self._mtf_candles(tk, "1d", 230)
+                    t1 = mtf.trend(c1d)[0] if c1d and len(c1d) >= 60 else None
+                except Exception:
+                    t1 = None
+                d1 = None if t1 is None else ("pour" if t1 == want else ("contre" if t1 in ("haussiere", "baissiere") else "neutre"))
+                try:
+                    fl = self._compute_trade_flow_pressure(tk, price)
+                except Exception:
+                    fl = None
+                fv = None if fl is None else round(fl * sgn, 2)
+                fb = None if fv is None else ("pour" if fv > 0.2 else ("contre" if fv < -0.2 else "neutre"))
+                h1l, m5l = lab(c1h), lab(c5)
+                etat = self._trendf_etat(d1, h4, h1l, m5l)
+                # v4.632 — Ichimoku H1 et M15 (MESURE SEULE) : position du prix / nuage, Tenkan-Kijun, prix / Kijun, chacun « pour » ou « contre » le trade
+                ich = {}
+                for _tf, _key, _cnt in (("1h", "h1", 230), ("15m", "m15", 120)):
+                    try:
+                        _f = mtf.ichimoku_features(self._mtf_candles(tk, _tf, _cnt) or [], price)
+                        if _f:
+                            _lab = lambda v, z="dedans": None if v is None else ("pour" if v * sgn > 0 else ("contre" if v * sgn < 0 else z))
+                            ich[_key] = {"nu": _lab(_f.get("nuage_pos")), "tk": _lab(_f.get("tk_pct"), "egal"), "kj": _lab(_f.get("p_kijun_pct"), "egal"),
+                                         "kp": _lab(_f.get("kijun_pente_pct"), "egal"), "tkb": _f.get("tk_barres"), "nud": _f.get("nuage_dist_pct"), "kjd": _f.get("p_kijun_pct")}
+                    except Exception:
+                        pass
+                gain = round(sgn * (price - entry) / entry * 100, 3)
+                pk = round(float(item.get("peak_pct") or 0), 3)
+                el = round((now - float(item.get("opened_at") or now)) / 60, 1)
+                ob = item.setdefault("trend_obs", {})
+                for k, ok in (("c3", c3), ("c34", c34), ("h1", h1l == "contre"), ("m5", m5l == "contre"), ("h4", h4 == "contre"), ("d1", d1 == "contre"),
+                              ("flux", fb == "contre"), ("c3h1", bool(c3) and h1l == "contre"), ("c3h1m5", bool(c3) and h1l == "contre" and m5l == "contre"),
+                              ("probable", etat == "probable"), ("confirme", etat == "confirme"),
+                              ("ih_kij", (ich.get("h1") or {}).get("kj") == "contre"), ("ih_nuage", (ich.get("h1") or {}).get("nu") in ("dedans", "contre")),
+                              ("ih_tk", (ich.get("h1") or {}).get("tk") == "contre"), ("im_kij", (ich.get("m15") or {}).get("kj") == "contre"),
+                              ("im_nuage", (ich.get("m15") or {}).get("nu") in ("dedans", "contre")), ("im_tk", (ich.get("m15") or {}).get("tk") == "contre"),
+                              ("c3_ih_kij", bool(c3) and (ich.get("h1") or {}).get("kj") == "contre")):
+                    if ok and f"sig_{k}_g" not in ob:
+                        ob[f"sig_{k}_g"], ob[f"sig_{k}_pk"], ob[f"sig_{k}_min"] = gain, pk, el
+                if ich and "ich0" not in ob:
+                    ob["ich0"] = {k_: {a_: b_ for a_, b_ in v_.items() if a_ in ("nu", "tk", "kj", "tkb")} for k_, v_ in ich.items()}      # etat Ichimoku a l ouverture (1re observation)
+                st = (seq, h1l, m5l, h4, d1, fb, etat, (ich.get("h1") or {}).get("nu"), (ich.get("h1") or {}).get("kj"), (ich.get("h1") or {}).get("tk"))
+                ev = ob.setdefault("ev", [])
+                last = ev[-1] if ev else None
+                if last is None or tuple(last.get("k", ())) != st or now - last["t"] >= 900:
+                    ev.append({"t": int(now), "min": el, "g": gain, "pk": pk, "seq": seq, "h1": h1l, "m5": m5l, "h4": h4, "d1": d1, "fl": fb, "fv": fv, "et": etat, "ih": ich.get("h1"), "im": ich.get("m15"), "k": list(st)})
+                    if len(ev) > 90:
+                        del ev[1:25]
+            except Exception:
+                continue
+
+    def _trendf_obs_summary(self, tf):
+        """Gain et pic au PREMIER passage de chaque signal du cote 'contre' le trade (H1, M5, flux, H4)."""
+        obs = tf.get("obs") or []
+        out = {"obs_n": len(obs)}
+        for key, col in (("h1", "h1"), ("m5", "m5"), ("fl", "flux"), ("h4", "h4")):
+            for o in obs:
+                if o.get(key) == "contre":
+                    out[f"obs_{col}_gain"], out[f"obs_{col}_pic"] = o["g"], o["pk"]
+                    break
+        for et in ("etendu", "probable", "confirme"):
+            for o_ in obs:
+                if o_.get("et") == et:
+                    out[f"obs_etat_{et}_gain"], out[f"obs_etat_{et}_pic"] = o_["g"], o_["pk"]
+                    break
+        out["obs_etat_sortie"] = tf.get("etat")
+        try:
+            out["mi_json"] = json.dumps(tf.get("mi"), separators=(",", ":")) if tf.get("mi") else None      # v4.635
+        except Exception:
+            pass
+        out["obs_json"] = json.dumps([{k: v for k, v in o.items() if k != "k"} for o in obs], separators=(",", ":"))[:20000]
+        return out
+
     def _trendf_prefetch_open(self):
         """Charge (hors flux WebSocket) les bougies dont la gestion a besoin ; la gestion lit ensuite le cache seul."""
         for pool in (self.states, self.accum_states):
@@ -11952,6 +12579,7 @@ class BotEngine:
                         self._mtf_candles(tk, "4h", 260)
                         if int(self.cfg.get("TRENDF_EXIT_H1", 0)):
                             self._mtf_candles(tk, "1h", 230)
+                        self._trendf_observe(tk, st.position)                       # v4.625 : mesure seule
                     except Exception as e:
                         print(f"[TENDANCE] prechargement {tk} ignore : {type(e).__name__}: {e}")
 
@@ -11963,7 +12591,14 @@ class BotEngine:
         if now - getattr(self, "_trendf_last_cycle", 0) < 30:
             return
         self._trendf_last_cycle = now
+        if not getattr(self, "_modules_checked", False):
+            self._modules_checked = True
+            self._check_modules()
         self._trendf_prefetch_open()          # meme si le mode vient d etre eteint : les positions ouvertes restent gerees
+        try:
+            self._zoneord_trend_observe()     # v4.630 : mesure seule (Auto zone, mode tendance)
+        except Exception as _e:
+            print(f"[AUTO ZONE] mesure du retournement ignoree : {type(_e).__name__}: {_e}")
         if not cfg.get("TRENDF_ENABLED", 0):
             return
         enabled_open = self.trading_enabled and cfg.get("STRATEGY_TRADING_ENABLED", {}).get("trend_follow", True)
@@ -11972,6 +12607,31 @@ class BotEngine:
                 self._trendf_eval_ticker(ticker, now, enabled_open)
             except Exception as e:
                 print(f"[TENDANCE] {ticker} : evaluation ignoree : {type(e).__name__}: {e}")
+
+    def _trendf_struct_break(self, ticker, side, tf, K):
+        """v4.647 : changement de situation : une bougie H1 CLOTUREE apres l entree ferme au-dela du plus haut (short) / plus bas (long) des K['struct_n'] bougies precedentes.
+        Lecture seule du cache de bougies ; ne leve jamais. Renseigne tf['struct_hit'] quand vrai."""
+        try:
+            n = max(6, int(K["struct_n"]))
+            c1h = self._mtf_candles(ticker, "1h", n + 30, cache_only=True) or []
+            if len(c1h) < n + 2:
+                return False
+            now_ms = time.time() * 1000
+            opened_ms = float(tf.get("opened_ts") or 0) * 1000
+            long_side = side == "long"
+            for i in range(n, len(c1h)):
+                c = c1h[i]
+                end = c["t"] + 3_600_000
+                if end > now_ms or end <= opened_ms:
+                    continue                                              # bougie en cours, ou close avant l entree
+                prev = c1h[i - n:i]
+                lvl = min(x["l"] for x in prev) if long_side else max(x["h"] for x in prev)
+                if (long_side and c["c"] < lvl) or ((not long_side) and c["c"] > lvl):
+                    tf["struct_hit"] = {"t": c["t"], "close": c["c"], "level": lvl, "n": n}
+                    return True
+        except Exception:
+            return False
+        return False
 
     def _trendf_log(self, ticker, side, c1h, v, ctx, price, flow, ext, decision, prio, K, c4):
         """Journalise UNE entree candidate (ou refusee) avec son contexte. Retourne (event_id, signal_t) ou None."""
@@ -12004,6 +12664,10 @@ class BotEngine:
             print(f"[TENDANCE] journal ignore : {type(e).__name__}: {e}")
             return None
 
+    def _trendf_live_possible(self):
+        """v4.624 : l ouverture en parallele est reservee au paper ; si Tendance est en live (TRENDF_LIVE_ON), on garde l emplacement unique."""
+        return self._effective_mode("trend_follow") == "live"
+
     def _trendf_eval_ticker(self, ticker, now, enabled_open):
         cfg = self.cfg
         K = self._trendf_cfg()
@@ -12016,11 +12680,24 @@ class BotEngine:
             snap["blocker"] = "actif reserve a Swing Support"
             return
         occ = None
+        occ_list = []
         for pool in (self.states, self.accum_states):
             st = pool.get(symbol)
             if st is not None and st.position:
-                occ = st.position.get("strategy") or "?"
-                break
+                occ_list.append(st.position.get("strategy") or "?")
+        open_state = state                                                      # v4.624 : emplacement ou Tendance ouvrira
+        if "trend_follow" in occ_list:
+            occ = "trend_follow"
+        elif occ_list:
+            occ = occ_list[0]
+            if int(cfg.get("TRENDF_PARALLEL", 1)) and not ticker.startswith("xyz:") and not self._trendf_live_possible():
+                st_main = self.states.get(symbol)
+                st_acc = self.accum_states.get(symbol)
+                free = [st for st in (st_main, st_acc) if st is not None and not st.position]
+                if free and not any(p == "live" for p in [self._position_mode(st.position) for st in (st_main, st_acc) if st is not None and st.position]):
+                    open_state = free[0]
+                    occ = None
+                    snap["parallel"] = occ_list[0]
         if occ is not None:
             snap["blocker"] = "position tendance deja ouverte sur cet actif" if occ == "trend_follow" else f"actif deja ouvert dans un autre mode ({occ})"
             return
@@ -12095,34 +12772,93 @@ class BotEngine:
             blocker = "module arrete (bouton Marche/Arret ou trading global)"
         elif self._trendf_open_count() >= K["max_trades"]:
             blocker = "nombre maximal de positions tendance atteint"
-        elif now - getattr(state, "trendf_last_exit_ts", 0) < K["cooldown"]:
+        elif now - max(getattr(st_, "trendf_last_exit_ts", 0) for st_ in (state, self.accum_states.get(symbol) or state)) < K["cooldown"]:
             blocker = "pause apres la derniere sortie sur cet actif"
         if blocker:
             snap["blocker"] = f"tendance {side.upper()} confirmee — {blocker}"
             self._trendf_log(ticker, side, c1h, v, ctx, price, flow, ext, f"refus : {blocker.split(' (')[0].split(' :')[0]}", 1, K, c4)
             return
         res = self._trendf_log(ticker, side, c1h, v, ctx, price, flow, ext, "candidat (non ouvert)", 2, K, c4)
-        self._trendf_open(symbol, ticker, state, side, ctx, v, tr4, c4, price, spread_pct, flow, ext, res, K)
+        self._trendf_open(symbol, ticker, open_state, side, ctx, v, tr4, c4, price, spread_pct, flow, ext, res, K)
+        if snap.get("parallel") and open_state.position and open_state.position.get("strategy") == "trend_follow":
+            try:
+                open_state.position["trendf"]["parallel_with"] = snap["parallel"]          # v4.624 : affiche sur la carte
+                self.emit("log", {"msg": f"[{ticker}] Tendance ouverte EN PARALLELE du mode {snap['parallel']} (emplacement séparé, paper)", "level": "warn"})
+                self._save_open_positions()
+            except Exception:
+                pass
 
     def _trendf_open(self, symbol, ticker, state, side, ctx, v, tr4, c4, price, spread_pct, flow, ext, res, K):
         sgn = 1 if side == "long" else -1
-        fill = scalp.fill_price(side, price, spread_pct, K["slip"], "entry")
+        live = self._effective_mode("trend_follow") == "live"          # v4.498 : ordres reels si TRENDF_LIVE_ON = 1
+        fill = price if live else scalp.fill_price(side, price, spread_pct, K["slip"], "entry")
         dist = trf.stop_distance(fill, mtf.atr(c4), K["stop_atr"], K["min_stop"], K["max_stop"])
         sl = fill - sgn * dist
         stop_pct = dist / fill * 100
         far_tp = fill * 3 if side == "long" else fill * 0.1            # aucun objectif : sentinelle jamais atteinte
         capital = self.cfg.get("CAPITAL_USD", 100.0)
         notional = max(min(capital * K["risk_pct"] / stop_pct, K["max_notional"]), 10.0)
-        size = round(notional / K["lev"], 4)
+        if K["fixed"] > 0:
+            notional = K["fixed"]                                       # v4.617 : taille fixe (120 $ = 40 $ x levier 3)
+        lev_used = K["lev"]
         trade_uid = make_trade_uid("trend_follow")
-        state.open_position(side, fill, sl, far_tp, size, confidence=60.0, leverage=K["lev"], strategy="trend_follow")
+        if live:
+            # v4.498 — ENTREE REELLE (meme chemin que les autres strategies : levier, ordre marche avec stop natif, verification de la position)
+            if getattr(self, "manual", None) is not None and self.manual.has_live_perp(ticker):
+                self.emit("log", {"msg": f"[{ticker}] Tendance : entree reelle ignoree — position MANUELLE live deja ouverte sur cet actif.", "level": "dim"})
+                return
+            cap_live = getattr(self, "live_equity_real", None) or capital
+            notional = max(min(cap_live * K["risk_pct"] / stop_pct, K["max_notional"], K["live_max"]), 10.5)
+            if K["fixed"] > 0:
+                notional = max(min(K["fixed"], K["live_max"]), 10.5)      # v4.617 : meme taille fixe, bornee par le plafond reel TRENDF_LIVE_MAX_NOTIONAL_USD (reglage de securite de l utilisateur, inchange)
+            size = round(notional / lev_used, 4)
+            try:
+                self.exchange.update_leverage(lev_used, ticker, is_cross=not ticker.startswith("xyz:"))
+            except Exception as e:
+                self.emit("log", {"msg": f"[{ticker}] Tendance : echec application levier x{lev_used} : {e} — poursuite avec le levier deja en place.", "level": "warn"})
+            try:
+                db.register_pending_trade(trade_uid, ticker, "LONG" if side == "long" else "SHORT", "trend_follow", symbol, "live", price, False)
+            except Exception as e_reg:
+                print(f"[TRADE-INDEX] Enregistrement prealable {trade_uid} impossible : {e_reg}")
+            ok, order_err, real_fill = place_order(self.exchange, ticker, side == "long", size, price, self.cfg, sl_price=sl, tp_price=None, leverage=lev_used, trade_uid=trade_uid)
+            if not ok:
+                self._discard_pending_trade(trade_uid, ticker)
+                self.emit("log", {"msg": f"[{ticker}] Tendance : ordre reel non execute — {order_err or 'raison inconnue'}", "level": "warn"})
+                return
+            if real_fill is not None and real_fill > 0:
+                fill = real_fill
+            try:
+                confirmed, exch_pos = False, None
+                for _attempt in range(3):
+                    exch_all = fetch_exchange_positions(self.info, self.cfg["WALLET_ADDRESS"], [ticker])
+                    exch_pos = (exch_all or {}).get(ticker)
+                    if exch_pos and exch_pos["szi"] != 0:
+                        confirmed = True
+                        break
+                    time.sleep(0.7)
+                if exch_pos and exch_pos.get("leverage") and exch_pos["leverage"] != lev_used:
+                    self.emit("log", {"msg": f"[{ticker}] Tendance : levier reel x{exch_pos['leverage']} different du levier demande x{lev_used} — suivi corrige.", "level": "warn"})
+                    lev_used = exch_pos["leverage"]
+                if not confirmed:
+                    self._discard_pending_trade(trade_uid, ticker)
+                    self.emit("log", {"msg": f"[{ticker}] Tendance : ANNULE — ordre signale reussi mais AUCUNE position reelle trouvee sur Hyperliquid, suivi non enregistre.", "level": "warn"})
+                    return
+            except Exception as e:
+                print(f"[TENDANCE] verification de la position reelle {ticker} impossible : {e}")
+        else:
+            size = round(notional / lev_used, 4)
+        state.open_position(side, fill, sl, far_tp, size, confidence=60.0, leverage=lev_used, strategy="trend_follow")
         pos = state.position
-        pos["effective_mode"] = "paper"
+        pos["effective_mode"] = "live" if live else "paper"
         pos["trade_uid"] = trade_uid
         pos["slot_key"] = symbol
         pos["engine"] = "trendf"
         pos["trendf"] = {"opened_ts": time.time(), "side": side, "dist": dist, "best": fill, "sl0": sl, "moved": False, "peak_pct": 0.0,
                          "ctx": ctx, "flow_entry": flow, "ext_atr": ext, "d1": v["trend"], "h4": tr4, "signal_t": res[1] if res else None}
+        try:      # v4.635 : microstructure a l entree Tendance (MESURE SEULE, ne bloque jamais)
+            pos["trendf"]["mi"] = micro_ctx.build(self, ticker, price=price, with_l2=True, cache_only=True)
+        except Exception:
+            pass
         label = "LONG" if side == "long" else "SHORT"
         reasons = [f"📈 Tendance confirmee {side} : Daily {v['trend']} + H4 {tr4}, momentum 1 h et flux dans le sens"
                    f"{' + cassure ' + str(K['break_bars']) + ' h' if K['entry_mode'] == 1 else ''}",
@@ -12138,9 +12874,9 @@ class BotEngine:
         opened_event = {
             "vol_ratio": quality.get("vol_ratio"), "activity_ratio": quality.get("activity_ratio"), "flow_at_entry": flow,
             "spread_at_entry": spread_pct, "trade_uid": trade_uid, "slot_key": symbol, "is_accum_slot": False, "coin": ticker,
-            "action": label, "confidence": pos.get("confidence"), "leverage": K["lev"], "position_size_pct": None,
+            "action": label, "confidence": pos.get("confidence"), "leverage": lev_used, "position_size_pct": None,
             "size_usd": round(size, 4), "sl_pct_used": round(stop_pct, 4), "ttp_arm1_pct_used": None, "adaptive_sl_ttp": None,
-            "strategy": "trend_follow", "trade_mode": "paper", "risk_reward": None, "timeframe": "TREND_D1H4",
+            "strategy": "trend_follow", "trade_mode": ("live" if live else "paper"), "risk_reward": None, "timeframe": "TREND_D1H4",
             "entry": fill, "stop_loss": sl, "take_profit1": None, "take_profit2": None, "rsi": None,
             "entry_reasons": " | ".join(reasons),
             "confidence_breakdown": json.dumps({"mode": K["entry_mode"], "ext_atr": ext, **{k: v_ for k, v_ in ctx.items()}})}
@@ -12162,6 +12898,82 @@ class BotEngine:
                 print(f"[TENDANCE] marquage pris ignore : {_e}")
         self._save_open_positions()
 
+    def _trendf_catch_up(self, symbol, state, pos, ticker, K, last):
+        """v4.621 — RATTRAPAGE (paper uniquement, jamais sur un trade reel) : si la gestion d une position Tendance a ete interrompue
+        (redemarrage, erreur), on rejoue les bougies 5 min cloturees depuis la derniere gestion : meilleur prix, pic, puis les memes
+        protections qu en temps normal (suiveur, point d equilibre, suiveur serre). Dans une bougie, le stop CONNU AVANT la bougie est
+        teste d abord (prudent) ; le stop n est mis a jour avec une bougie qu a partir de la suivante. Si le stop a ete touche, la position
+        est fermee au prix du stop, motif « (rattrapage, ... ) ». Retourne True si la position a ete fermee."""
+        tf = pos["trendf"]
+        side = pos["type"]
+        long_side = side == "long"
+        sgn = 1 if long_side else -1
+        entry = pos["entry"]
+        now = time.time()
+        if self.info is None:
+            return False
+        start = (tf["opened_ts"] if last is None else last - 600)
+        raw = self.info.post("/info", {"type": "candleSnapshot", "req": {
+            "coin": ticker, "interval": "5m", "startTime": int(start * 1000), "endTime": int(now * 1000)}})
+        if not isinstance(raw, list) or not raw:
+            return False
+        bars = [{"t": int(c["t"]), "h": float(c["h"]), "l": float(c["l"])} for c in raw if int(c.get("T", 0)) <= int(now * 1000)]
+        bars.sort(key=lambda c: c["t"])
+        if not bars:
+            return False
+        best = tf.get("best", entry)
+        peak = tf.get("peak_pct", 0.0)
+        sl = pos["sl"]
+        if last is None:
+            # position d avant la v4.621 : pas d heure de derniere gestion -> on la deduit : 1re bougie dont l extreme atteint le meilleur prix deja enregistre
+            tol = entry * 0.0005
+            i0 = None
+            for i, c in enumerate(bars):
+                if c["t"] / 1000 + 300 < tf["opened_ts"]:
+                    continue
+                if (long_side and c["h"] >= best - tol) or ((not long_side) and c["l"] <= best + tol):
+                    i0 = i
+                    break
+            bars = bars[(i0 + 1):] if i0 is not None else bars
+        else:
+            bars = [c for c in bars if c["t"] / 1000 + 300 > last]
+        n = 0
+        hit = None
+        stage = None
+        old_sl = sl
+        for c in bars:
+            n += 1
+            if (long_side and c["l"] <= sl) or ((not long_side) and c["h"] >= sl):
+                hit = c
+                break
+            ext = c["h"] if long_side else c["l"]
+            best = max(best, ext) if long_side else min(best, ext)
+            peak = max(peak, sgn * (best - entry) / entry * 100)
+            ns = trf.trail_stop(side, best, tf["dist"], sl)
+            ns, st = trf.lock_stops(side, entry, best, peak, ns, K["be_arm"], K["trail_arm"], K["trail_tol"], K["lock2_arm"], K["lock2_frac"], K["cap"])
+            if (long_side and ns > sl) or ((not long_side) and ns < sl):
+                sl = ns
+                if st:
+                    stage = st
+        tf["best"], tf["peak_pct"] = best, peak
+        if (long_side and sl > pos["sl"]) or ((not long_side) and sl < pos["sl"]):
+            pos["sl"] = sl
+            tf["moved"] = True
+            if stage:
+                tf["lock_stage"] = stage
+        tf["catchup_done"] = now
+        tk = ticker
+        if hit is not None:
+            tf["catchup"] = True
+            tf["catchup_note"] = "stop touché le " + time.strftime("%d/%m %H:%M", time.gmtime(hit["t"] / 1000 - 4 * 3600)) + " (heure Marigot)"
+            self.emit("log", {"msg": f"[{tk}] 🔧 Rattrapage Tendance : le stop {pos['sl']:.6g} a été touché pendant l'interruption de la gestion ({tf['catchup_note']}) — position fermée au prix du stop", "level": "warn"})
+            self._manage_trendf(symbol, pos["sl"], state, pos, ticker)
+            return state.position is None
+        tf["catchup"] = False
+        self._save_open_positions()
+        self.emit("log", {"msg": f"[{tk}] 🔧 Rattrapage Tendance : {n} bougies 5 min rejouées, pic {peak:.2f} %, stop {old_sl:.6g} → {pos['sl']:.6g}", "level": "warn"})
+        return False
+
     def _manage_trendf(self, symbol, price, state, pos, ticker):
         K = self._trendf_cfg()
         tf = pos.get("trendf")
@@ -12171,13 +12983,44 @@ class BotEngine:
         long_side = side == "long"
         sgn = 1 if long_side else -1
         entry = pos["entry"]
+        _now = time.time()                                                    # v4.621 : heure de la derniere gestion (affichee sur la carte) et rattrapage apres une interruption
+        _last = tf.get("last_manage_ts")
+        tf["last_manage_ts"] = _now
+        _never = not tf.get("catchup_done")                                   # v4.623 : un rattrapage complet (depuis le meilleur prix enregistre) est fait une fois par position, meme si l heure de gestion est recente
+        if pos.get("effective_mode") != "live" and (_never or _last is None or _now - _last > 180) and _now - tf.get("catchup_try", 0) > 300:
+            tf["catchup_try"] = _now
+            try:
+                if self._trendf_catch_up(symbol, state, pos, ticker, K, (None if _never else _last)):
+                    return                                                    # position fermee par le rattrapage
+            except Exception as _e_cu:
+                tf["err"] = f"rattrapage : {type(_e_cu).__name__}: {_e_cu}"[:160]
+                print(f"[TENDANCE] rattrapage {ticker} impossible : {type(_e_cu).__name__}: {_e_cu}")
         gain_pct = sgn * (price - entry) / entry * 100
         tf["peak_pct"] = max(tf.get("peak_pct", 0.0), gain_pct)
+        tf["trough_pct"] = round(min(float(tf.get("trough_pct", 0.0)), gain_pct), 3)      # v4.646 : pire point du trade (en % du prix)
         tf["best"] = max(tf.get("best", entry), price) if long_side else min(tf.get("best", entry), price)
-        new_sl = trf.trail_stop(side, tf["best"], tf["dist"], pos["sl"])
-        if (long_side and new_sl > pos["sl"]) or ((not long_side) and new_sl < pos["sl"]):
-            pos["sl"] = new_sl
-            tf["moved"] = True
+        try:                                                                  # v4.621 : une erreur de calcul du stop ne bloque plus la gestion en silence
+            new_sl = trf.trail_stop(side, tf["best"], tf["dist"], pos["sl"])
+            new_sl, _stage = trf.lock_stops(side, entry, tf["best"], tf.get("peak_pct", 0.0), new_sl, K["be_arm"], K["trail_arm"], K["trail_tol"], K["lock2_arm"], K["lock2_frac"], K["cap"])      # v4.616 / v4.634
+            if _stage and ((long_side and new_sl > pos["sl"]) or ((not long_side) and new_sl < pos["sl"])):
+                tf["lock_stage"] = _stage
+            if (long_side and new_sl > pos["sl"]) or ((not long_side) and new_sl < pos["sl"]):
+                pos["sl"] = new_sl
+                tf["moved"] = True
+                if pos.get("effective_mode") == "live" and self.exchange is not None:      # v4.498 : le stop natif suit le stop suiveur (par pas minimal)
+                    _pushed = tf.get("sl_pushed")
+                    if _pushed is None or abs(new_sl - _pushed) / entry * 100 >= float(self.cfg.get("MTF_SL_PUSH_MIN_STEP_PCT", 0.05)):
+                        try:
+                            update_sl_on_hyperliquid(self.exchange, self.info, self.cfg.get("WALLET_ADDRESS"), ticker,
+                                                     {"type": pos["type"], "entry": entry, "size": pos["size"] * pos.get("leverage", 1)}, new_sl, self.cfg)
+                            tf["sl_pushed"] = new_sl
+                        except Exception as e:
+                            print(f"[TENDANCE] mise a jour du stop natif {ticker} impossible : {e}")
+                self._save_open_positions()
+            tf.pop("err", None)
+        except Exception as _e_sl:
+            tf["err"] = f"stop : {type(_e_sl).__name__}: {_e_sl}"[:160]
+            print(f"[TENDANCE] calcul du stop {ticker} en erreur : {type(_e_sl).__name__}: {_e_sl}")
         pnl_usd_now = pos["size"] * pos.get("leverage", 1) * sgn * (price - entry) / entry
         if pnl_usd_now > 0 and (state.peak_pnl_usd is None or pnl_usd_now > state.peak_pnl_usd):
             state.peak_pnl_usd = pnl_usd_now
@@ -12185,11 +13028,17 @@ class BotEngine:
         reason = None
         d1_label = h4_label = None
         if (long_side and price <= pos["sl"]) or ((not long_side) and price >= pos["sl"]):
-            reason = "TENDANCE STOP SUIVEUR" if tf.get("moved") else "TENDANCE STOP INITIAL"
+            reason = ("TENDANCE STOP PROTEGE (" + ("point d equilibre" if tf.get("lock_stage") == "be" else (f"verrou {K['lock2_frac'] * 100:.0f} % du pic" if tf.get("lock_stage") == "lock2" else "suiveur serre")) + ")" if tf.get("lock_stage")      # v4.616 / v4.634
+                      else "TENDANCE STOP SUIVEUR" if tf.get("moved") else "TENDANCE STOP INITIAL")
+            if tf.get("lock_stage") == "cap":      # v4.646 : sortie sur la limite de perte
+                reason = f"TENDANCE STOP LIMITE (perte plafonnee a {K['cap']:g} % du prix)"
         elif time.time() - tf["opened_ts"] >= K["hold_days"] * 86400:
             reason = "TENDANCE DUREE MAX"
         elif trf.gain_lock(tf.get("peak_pct", 0.0), gain_pct, K["lock_arm"], K["lock_give"]):
             reason = f"TENDANCE GAIN PROTEGE (pic {tf.get('peak_pct', 0.0):.2f} % -> {gain_pct:.2f} %)"
+        elif K["struct_on"] and (K["be_arm"] <= 0 or tf.get("peak_pct", 0.0) < K["be_arm"]) and self._trendf_struct_break(ticker, side, tf, K):      # v4.647
+            sb = tf.get("struct_hit") or {}
+            reason = f"TENDANCE SORTIE STRUCTURE (cloture H1 {sb.get('close')} au-dela du {'plus haut' if not long_side else 'plus bas'} {K['struct_n']} h {sb.get('level')} : {'resistance' if not long_side else 'support'} deplace contre le trade)"
         else:
             try:                                  # tendance jugee sur bougies CLOTUREES apres l entree (jamais sur le prix du moment)
                 c1d = self._mtf_candles(ticker, "1d", 230, cache_only=True)
@@ -12210,24 +13059,30 @@ class BotEngine:
                 print(f"[TENDANCE] verification de tendance {ticker} ignoree : {type(e).__name__}: {e}")
         if reason is None:
             return
+        if tf.get("catchup"):
+            reason = f"{reason} (rattrapage, {tf.get('catchup_note', '')})"      # v4.621 : stop touche pendant une interruption de la gestion, retrouve sur les bougies
         try:
             q = self.market_quality(ticker, state)
             spread_pct = (q.get("spread_pct") if q else None) or 0.02
         except Exception:
             spread_pct = 0.02
-        exit_px = scalp.fill_price(pos["type"], price, spread_pct, K["slip"], "exit")
+        live_pos = pos.get("effective_mode") == "live"
+        exit_px = price if live_pos else scalp.fill_price(pos["type"], price, spread_pct, K["slip"], "exit")
         trade_uid = pos.get("trade_uid")
-        _result = self._safe_close_position(state, exit_px, reason, ticker, pos, symbol, "paper")
+        _result = self._safe_close_position(state, exit_px, reason, ticker, pos, symbol, "live" if live_pos else "paper")
         if _result is None:
             return
         pnl, _, trade = _result
+        if live_pos:
+            exit_px = trade.get("exit") or exit_px
         trade["entry_mechanism"] = f"TENDANCE {side} (Daily {tf.get('d1')} · H4 {tf.get('h4')})"
         state.trendf_last_exit_ts = time.time()
         try:
             db.trendf_record_exit(trade_uid, {
                 "exit_ts": int(time.time() * 1000), "exit_price": exit_px, "exit_reason": reason,
                 "pnl_pct": round(sgn * (exit_px / entry - 1) * 100, 4), "hold_h": round((time.time() - tf["opened_ts"]) / 3600, 2),
-                "peak_pct": round(tf.get("peak_pct", 0.0), 4), "d1_trend_exit": d1_label, "h4_trend_exit": h4_label})
+                "peak_pct": round(tf.get("peak_pct", 0.0), 4), "d1_trend_exit": d1_label, "h4_trend_exit": h4_label,
+                **self._trendf_obs_summary(tf)})
         except Exception as e:
             print(f"[TENDANCE] enregistrement de la sortie ignore : {e}")
         self.emit("trade", trade)
@@ -12282,6 +13137,10 @@ class BotEngine:
             if now - getattr(self, "_trendf_prune_last", 0) > 86400:
                 self._trendf_prune_last = now
                 db.trendf_events_prune(int((now - 120 * 86400) * 1000))
+                try:
+                    db.zoneord_miss_prune(int((now - 120 * 86400) * 1000))      # v4.629
+                except Exception:
+                    pass
         except Exception as e:
             print(f"[TENDANCE] evaluation ignoree : {type(e).__name__}: {e}")
 
@@ -12640,6 +13499,20 @@ class BotEngine:
                 db.flow_insert_many(rows)
             if alive_t:
                 db.flow_alive_insert(alive_t)
+            try:
+                brec = getattr(self, "book_recorder", None)
+                if brec is not None:
+                    brows = brec.drain(int(now * 1000))
+                    if brows:
+                        db.book_insert_many(brows)      # v4.639
+            except Exception as e:
+                print(f"[CARNET] ecriture ignoree : {e}")
+            try:
+                fp_rows = rec.drain_fp()
+                if fp_rows:
+                    db.flow_fp_insert_many(fp_rows)      # v4.635
+            except Exception as e:
+                print(f"[FLUX-ENREGISTREUR] empreinte ignoree : {e}")
             if now - getattr(self, "_flow_last_prune", 0) > 86400:
                 self._flow_last_prune = now
                 keep = int(self.cfg.get("FLOW_RECORDER_KEEP_DAYS", 120))
@@ -12670,6 +13543,8 @@ class BotEngine:
                         continue
                     done.add(ticker)
                     self._mtf_candles(ticker, major_tf, 260 if major_tf == "4h" else 230)
+                    if cfg.get("MTF_ZONE_BREAK_ON_M5_CLOSE", 1):      # v4.598 : bougies M5 pour la cassure de zone validee a la cloture
+                        self._mtf_candles(ticker, "5m", 12)
             # v4.343 — positions MANUELLES avec une regle de sortie sur la tendance H4 : memes bougies a jour
             manual = getattr(self, "manual", None)
             if manual is not None:
@@ -12680,6 +13555,27 @@ class BotEngine:
         except Exception as e:
             print(f"[MTF] Rafraichissement des actifs occupes : erreur ignoree : {e}")
 
+    def mtf_scenario(self, ticker, price, cache_only=True):
+        """v4.512 — fourchette et scenario argumente (texte, ou None). Information seulement ; ne bloque ni ne declenche rien."""
+        try:
+            cfg = self.cfg
+            if not int(cfg.get("MTF_SCENARIO_ON", 1)) or not price:
+                return None
+            d1 = self._mtf_candles(ticker, "1d", 230, cache_only=cache_only)
+            h4 = self._mtf_candles(ticker, "4h", 260, cache_only=cache_only)
+            sup = res = None
+            try:      # v4.513 : bornes = zones Daily quand un support et une resistance distincts encadrent le prix
+                zs = mtf.find_zones(d1, lookback=cfg.get("MTF_ZONE_LOOKBACK", 120),
+                                    max_width_atr=(cfg.get("MTF_ZONE_MAX_WIDTH_ATR", 0) or None))
+                sup, res = mtf.nearest_zones(zs, float(price))
+            except Exception:
+                sup = res = None
+            r = mtf.range_scenario(d1, h4, float(price), bars=int(cfg.get("MTF_RANGE_BARS", 20)),
+                                   max_atr=float(cfg.get("MTF_RANGE_MAX_ATR", 7.0)), sup=sup, res=res)
+            return r["texte"] if r else None
+        except Exception as e:
+            return f"scenario indisponible ({type(e).__name__})"
+
     def mtf_view(self, ticker, price, cache_only=False, force_tf=None):
         """Lecture complete pour le diagnostic et l entree. force_tf = (unite majeure, unite inferieure) : Swing Forex."""
         cfg = self.cfg
@@ -12689,7 +13585,10 @@ class BotEngine:
                     ("1h" if cfg.get("MTF_USE_H1", 0) else cfg.get("MTF_LOWER_TF", "15m")))
         major = self._mtf_candles(ticker, major_tf, 260 if major_tf == "4h" else 230, cache_only=cache_only)
         if len(major) < 60:
-            return {"ok": False, "why": f"historique {major_tf} insuffisant ({len(major)} bougies)"}
+            _mm = (getattr(self, "_mtf_meta", None) or {}).get((ticker, major_tf), {})      # v4.556 : cause visible dans le diagnostic
+            _hint = (f" — reponse Hyperliquid vide ({_mm['last_raw']})" if not major and _mm.get("last_raw")
+                     else (f" — premiere bougie le {datetime.fromtimestamp(major[0]['t'] / 1000).strftime('%d/%m/%Y')} (marche recent ?)" if major else ""))
+            return {"ok": False, "why": f"historique {major_tf} insuffisant ({len(major)} bougies){_hint}"}
         # v4.327 — SUR DEMANDE EXPLICITE : la tendance de fond suit le prix LIVE
         # (flux WebSocket) au lieu de la seule derniere cloture H4 (jusqu a 4 h
         # de retard sur un retournement). Le prix courant est ajoute comme
@@ -13089,6 +13988,9 @@ class BotEngine:
         path = (f"{path_lbl} : tendance {M} {trend_txt} · zone de {kind} {M} {self._zone_txt(zone)} · signal {L} : {name} · {flow_txt} · "
                 f"SL {plan['sl']:.6g} (-{plan['risk_pct']:.2f} %) · objectif {plan['tp']:.6g} (+{plan['reward_pct']:.2f} %, R:R {plan['rr']:.1f}) · {score_txt}")
         reasons = [f"{label} — voie : {path}", f"RSI {rsi:.1f}" if rsi is not None else "RSI ?"]
+        _scn = self.mtf_scenario(ticker, price)       # v4.512 : scenario argumente enregistre avec le trade (information)
+        if _scn:
+            reasons.append(f"scenario : {_scn}")
         cand = {"symbol": symbol, "ticker": ticker, "state": state if long_side else pos_state,
                 "signal": "long" if long_side else "short", "price": price, "confidence": confidence,
                 "rsi": rsi, "rsi_mode": mode, "reasons": reasons, "prices": prices, "conf_breakdown": {},
@@ -13108,6 +14010,34 @@ class BotEngine:
             cand.update({"entered_via_range": False, "support": target["low"] if target else None, "resistance": zone["high"],
                          "mtf_zone_bound": zone["high"]})  # v4.309 — borne de la zone, pour la cassure structurelle
             self._pending_accumulation_candidates.append(cand)
+
+    def _zone_break_m5_ok(self, ticker, long_side, zone_bound, pos):
+        """v4.598 — SUR DEMANDE EXPLICITE : la cassure de zone n est confirmee qu a la CLOTURE d une bougie M5 au-dela de la borne
+        (pas sur une simple meche). Seules les bougies M5 cloturees APRES l ouverture comptent. Le stop dur (SL) reste actif en continu.
+        Reglage MTF_ZONE_BREAK_ON_M5_CLOSE = 0 : ancien comportement (intra-bougie). Sans bougie M5 disponible : on n attend pas
+        (retour True) pour ne jamais laisser une position sans cette sortie."""
+        try:
+            if not self.cfg.get("MTF_ZONE_BREAK_ON_M5_CLOSE", 1):
+                return True
+            cs = self._mtf_candles(ticker, "5m", 12, cache_only=True)
+            if not cs:
+                return True
+            opened_ms = 0
+            oa = pos.get("opened_at")
+            if isinstance(oa, str):
+                try:      # opened_at est ecrit par datetime.now() (heure locale du serveur) : relecture symetrique
+                    opened_ms = int(datetime.strptime(oa, "%d/%m/%Y %H:%M:%S").timestamp() * 1000)
+                except Exception:
+                    opened_ms = 0
+            elif oa:
+                opened_ms = int(oa * 1000) if oa < 1e11 else int(oa)
+            closed = [c for c in cs if c["t"] + 300000 > opened_ms]
+            if not closed:
+                return False
+            last = closed[-1]
+            return (last["c"] < zone_bound) if long_side else (last["c"] > zone_bound)
+        except Exception:
+            return True
 
     def _manage_mtf(self, symbol, price, state, pos, ticker, mode):
         """Gestion d une position "top-down" : SL sur la structure, objectif
@@ -13169,7 +14099,7 @@ class BotEngine:
             pass
         elif cfg.get("MTF_CLOSE_ON_ZONE_BREAK", 1) and zone_bound is not None and (
             (long_side and price < zone_bound) or (not long_side and price > zone_bound)
-        ):
+        ) and self._zone_break_m5_ok(ticker, long_side, zone_bound, pos):
             reason = "STRUCTURE CASSEE (zone top-down)"
         elif (long_side and price <= pos["sl"]) or (not long_side and price >= pos["sl"]):
             reason = "STOP LOSS (zone top-down)" if not pos.get("mtf_be_done") else "STOP SUIVEUR (top-down)"
@@ -13764,6 +14694,43 @@ class BotEngine:
         except Exception:
             pass
 
+    def _funding_asset_block(self, ticker):
+        """v4.499 : texte du refus si l actif est en mauvaise passe sur ses derniers trades Funding (meme mode), sinon None.
+        Un essai est permis quand son dernier trade date de plus de FUNDING_ASSET_BLOCK_HOURS (sinon il resterait ecarte indefiniment)."""
+        cfg = self.cfg
+        mode = "live" if (self._effective_mode("funding_contrarian") == "live" and cfg.get("FUNDING_MODE_LIVE_ALLOWED", False)) else "paper"
+        ts, m, rec = getattr(self, "_fund_rec_cache", (0, None, None))
+        if rec is None or m != mode or time.time() - ts > 120:
+            win = max(int(cfg.get("FUNDING_ASSET_BLOCK_WINDOW", 20)), 3)
+            per = {}
+            try:
+                rows = [t for t in db.get_all_closed_trades() if t.get("strategy") == "funding_contrarian" and (t.get("trade_mode") or "paper") == mode]
+            except Exception:
+                rows = []
+            for t in reversed(rows):
+                lst = per.setdefault(t.get("coin"), [])
+                if len(lst) < win:
+                    lst.append(t)
+            rec = {}
+            for coin, lst in per.items():
+                pnls = [float(t.get("pnl") or 0) for t in lst]
+                try:
+                    last = datetime.fromisoformat(lst[0]["closed_at"]).timestamp()
+                except Exception:
+                    last = None
+                rec[coin] = (len(lst), sum(1 for x in pnls if x > 0) / len(lst) * 100, sum(pnls), last)
+            self._fund_rec_cache = (time.time(), mode, rec)
+        r = rec.get(ticker)
+        if not r:
+            return None
+        n, wr, net, last = r
+        if n >= int(cfg.get("FUNDING_ASSET_BLOCK_MIN_TRADES", 15)) and wr < float(cfg.get("FUNDING_ASSET_BLOCK_WINRATE", 45)) and net < 0:
+            hrs = float(cfg.get("FUNDING_ASSET_BLOCK_HOURS", 24) or 0)
+            if hrs > 0 and last and time.time() - last >= hrs * 3600:
+                return None
+            return f"actif en mauvaise passe pour le Funding ({wr:.0f} % de réussite, {net:+.2f} $ sur ses {n} derniers trades)"
+        return None
+
     def _check_funding_contrarian_signal(self, symbol, ticker, price, rsi, prices, state):
         """v4.346 — enveloppe de suivi : quand le filtre de qualite du marche bloque une entree Funding, la
         fonction d origine est rejouee SANS ce filtre (tous les autres filtres inchanges) pour savoir si
@@ -13825,6 +14792,11 @@ class BotEngine:
         if cfg.get("FUNDING_EXCLUDE_WEAK_COINS", 1) and ticker in (cfg.get("FUNDING_WEAK_COINS", ["GMX", "RENDER"]) or []):
             snap["blocker"] = "actif exclu du Funding (resultats negatifs, test v4.374)"
             return
+        if cfg.get("FUNDING_ASSET_BLOCK_ON", 0):      # v4.499 : actif en mauvaise passe (paper et reel)
+            _why_ab = self._funding_asset_block(ticker)
+            if _why_ab:
+                snap["blocker"] = _why_ab
+                return
 
         hourly_rate = self.funding_rates.get(ticker)
         if hourly_rate is None:

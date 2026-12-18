@@ -113,6 +113,14 @@ be.apply_profile(cfg, _saved_overrides.get("PROFILE", cfg.get("PROFILE", "swing"
 for k, v in _saved_overrides.items():
     cfg[k] = v
 
+# v4.595 — SUR DEMANDE EXPLICITE (21/11) : Spot-Accum et Accumulation mis en pause (AutoZone reprend leurs fonctions).
+# Migration UNIQUE : l'etat enregistre est force a False une seule fois ; ensuite l'utilisateur peut les reactiver dans l'interface.
+if db.get_meta("mig_4595_accum_off") is None:
+    for _k in ("SPOT_ACCUM_ENABLED", "ACCUMULATION_ENABLED"):
+        cfg[_k] = False
+        db.set_config_override(_k, False)
+    db.set_meta("mig_4595_accum_off", db.now_iso())
+
 if db.get_meta("initial_balance") is None:
     db.set_meta("initial_balance", str(cfg["CAPITAL_USD"]))
 if db.get_meta("reset_at") is None:
@@ -125,6 +133,7 @@ if db.get_meta("reset_at") is None:
 # pas vers un Volume monte. Visible dans /health et dans les logs de
 # demarrage.
 BOOT_COUNT = int(db.get_meta("boot_count", "0")) + 1
+_PROC_START = time.time()      # v4.515 : demarrage du processus (statut serveur)
 db.set_meta("boot_count", str(BOOT_COUNT))
 _startup_warnings = []
 if not _DATA_DIR_CONFIGURED:
@@ -325,6 +334,121 @@ app = FastAPI(title="HyperBot API")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
+
+
+# ── v4.605 (MESURE SEULE) : octets envoyes par route (trafic sortant) depuis le demarrage ──
+_EGRESS = {}
+_EGRESS_LOCK = threading.Lock()
+
+
+class _ByteCounter:
+    """Middleware ASGI pur : compte les octets du corps des reponses HTTP, par route (apres compression si elle existe). Aucun effet sur les reponses."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        n = [0]
+
+        async def _snd(m):
+            if m.get("type") == "http.response.body":
+                n[0] += len(m.get("body") or b"")
+            await send(m)
+        try:
+            await self.app(scope, receive, _snd)
+        finally:
+            try:
+                import re as _re
+                path = getattr(scope.get("route"), "path", None) or _re.sub(r"\d+", "#", str(scope.get("path", "")))[:60]
+                with _EGRESS_LOCK:
+                    d = _EGRESS.setdefault(path, [0, 0])
+                    d[0] += 1
+                    d[1] += n[0]
+            except Exception:
+                pass
+
+
+app.add_middleware(_ByteCounter)
+
+
+def _egress_report(uptime_s):
+    with _EGRESS_LOCK:
+        L = [(k, v[0], v[1]) for k, v in _EGRESS.items()]
+    tot = sum(x[2] for x in L)
+    top = sorted(L, key=lambda x: -x[2])[:6]
+    h = max(uptime_s / 3600.0, 1e-6)
+    return {"total_mb": round(tot / 1048576, 1), "per_h_mb": round(tot / 1048576 / h, 1),
+            "top": [{"p": k, "n": n, "mb": round(b / 1048576, 1), "avg_kb": round(b / n / 1024, 1) if n else 0} for k, n, b in top]}
+
+
+# ── v4.605 (MESURE SEULE) : plus gros postes de memoire (estimation par echantillonnage, mise en cache 2 min) ──
+_MEMREP = [0.0, None]
+_MEM_MODULES = ("bot_engine", "scalp_crypto", "zone_orders", "manual_trading", "mtf_analysis", "flow_recorder")
+
+
+def _est_size(o, seen, depth=0):
+    import collections as _c
+    oid = id(o)
+    if oid in seen:
+        return 0
+    seen.add(oid)
+    sz = sys.getsizeof(o)
+    if depth > 6:
+        return sz
+    try:
+        if isinstance(o, dict):
+            it = list(o.items())
+            if it:
+                step = max(1, len(it) // 30)
+                smp = it[::step][:30]
+                sz += sum(_est_size(k, seen, depth + 1) + _est_size(v, seen, depth + 1) for k, v in smp) * len(it) / len(smp)
+        elif isinstance(o, (list, tuple, set, frozenset, _c.deque)):
+            it = list(o)
+            if it:
+                step = max(1, len(it) // 30)
+                smp = it[::step][:30]
+                sz += sum(_est_size(v, seen, depth + 1) for v in smp) * len(it) / len(smp)
+        elif type(o).__module__ in _MEM_MODULES and hasattr(o, "__dict__"):
+            sz += _est_size(vars(o), seen, depth + 1)
+    except Exception:
+        pass
+    return sz
+
+
+def _mem_report():
+    now = time.time()
+    if _MEMREP[1] is not None and now - _MEMREP[0] < 120:
+        return _MEMREP[1]
+    out = {"now_mb": None, "top": []}
+    try:
+        with open("/proc/self/status") as f:
+            for ln in f:
+                if ln.startswith("VmRSS:"):
+                    out["now_mb"] = round(int(ln.split()[1]) / 1024)
+    except Exception:
+        pass
+    rows = []
+    try:
+        owners = [("bot", bot), ("manual", getattr(bot, "manual", None)), ("scalp", getattr(getattr(bot, "manual", None), "scalp", None)),
+                  ("zones", getattr(getattr(bot, "manual", None), "zones", None))]
+        for oname, ow in owners:
+            if ow is None:
+                continue
+            for k, v in list(vars(ow).items()):
+                if isinstance(v, (dict, list, set, tuple)) or type(v).__name__ == "deque" or type(v).__module__ in _MEM_MODULES:
+                    try:
+                        n = len(v) if hasattr(v, "__len__") else None
+                        rows.append((f"{oname}.{k}", n, _est_size(v, set())))
+                    except Exception:
+                        pass
+        rows.sort(key=lambda x: -x[2])
+        out["top"] = [{"k": k, "n": n, "mb": round(b / 1048576, 1)} for k, n, b in rows[:8] if b >= 262144]
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}"
+    _MEMREP[0], _MEMREP[1] = now, out
+    return out
 
 
 @app.on_event("shutdown")
@@ -1028,6 +1152,56 @@ ADVANCED_SETTINGS = {
     "ENTRY_ENGINE_MTF":                {"label": "Moteur TOP-DOWN multi-unites de temps pour Spot-Accum / Accumulation (1/0)", "default": 1},
     "MTF_USE_DAILY":                   {"label": "Top-down - unite majeure Daily (1) ou H4 (0)", "default": 0},
     "MTF_USE_H1":                      {"label": "Top-down - unite du signal H1 (1) ou M15 (0)", "default": 0},
+    "MTF_SCENARIO_ON":                 {"label": "Top-down - fourchette et scenario argumente affiches et enregistres (information, 1/0)", "default": 1},
+    "MTF_RANGE_BARS":                  {"label": "Top-down - fourchette : nombre de bougies Daily (10 a 60)", "default": 20},
+    "ZONEORD_ON":                      {"label": "Ordres sur zone - le bot programme un rebond sur le support / la résistance Daily qu'il vient de quitter, dans le sens de la tendance (1/0)", "default": 1},
+    "ZONEORD_REC_TREND_H1":            {"label": "Ordres sur zone (fenêtre récente) : le sens autorisé suit la tendance H1 (1) au lieu de la tendance Daily (0) — le Daily reste affiché", "default": 1},
+    "ZONEORD_REC_GRACE_H":             {"label": "Ordres sur zone (fenêtre récente) : grâce avant annulation « le niveau n'est plus dans la fenêtre » (heures depuis la création ; 0 = annuler tout de suite)", "default": 2.0},
+    "ZONEORD_RECENT_ON":               {"label": "Ordres sur zone - lecture de la FENÊTRE RÉCENTE (1 : sommet / base des dernières heures en bougies 15 min) ou zones H4 / Daily (0)", "default": 1},
+    "ZONEORD_TREND_ON":                {"label": "Ordres sur zone - MODE TENDANCE (H1, H4 et Daily alignées dans le sens du trade) : 1 = actif, 0 = désactivé (retour au stop et à l'objectif normaux)", "default": 1},
+    "ZONEORD_TREND_SL_PCT":            {"label": "Mode tendance - stop minimal en % du prix (le stop du plan est conservé s'il est plus large)", "default": 2.0},
+    "ZONEORD_TREND_TP_PCT":            {"label": "Mode tendance - objectif en % du prix (le trade continue ensuite avec le suiveur)", "default": 6.0},
+    "ZONEORD_TREND_LOCK_ARM":          {"label": "Mode tendance - le verrou s'active dès que le gain maximal atteint N % du prix (v4.620 : 2,0 ; avant : 1,5)", "default": 2.0},
+    "ZONEORD_TREND_LOCK_FRAC":         {"label": "Mode tendance - part du gain maximal garantie par le verrou (0,5 = 50 %)", "default": 0.5},
+    "ZONEORD_TREND_LOCK2_ARM":         {"label": "Mode tendance - second palier du verrou : dès que le gain maximal (prix) atteint N % (v4.628 : 4,0 ; 0 = désactivé)", "default": 4.0},
+    "ZONEORD_TREND_LOCK2_FRAC":        {"label": "Mode tendance - part du gain maximal garantie après le second palier (0,8 = 80 %)", "default": 0.8},
+    "ZONEORD_TREND_HOLD_H":            {"label": "Mode tendance - durée maximale en heures (un trade en gain passe sur le suiveur au lieu d'être coupé)", "default": 24},
+    "ZONEORD_TREND_NO_PEAKLOCK":       {"label": "Mode tendance - 1 = pas de verrou du pic à 80 % (le verrou du mode tendance seul protège), 0 = verrou du pic actif", "default": 1},
+    "ZONEORD_REC_HOURS":               {"label": "Ordres sur zone (fenêtre récente) - durée de la fenêtre en heures", "default": 10},
+    "ZONEORD_REC_MIN_VISITS":          {"label": "Ordres sur zone (fenêtre récente) - visites minimales du sommet / de la base (2 : un pic isolé ne compte pas)", "default": 2},
+    "ZONEORD_REC_MERGE_ATR":           {"label": "Ordres sur zone (fenêtre récente) - deux sommets (ou bases) à moins de N x ATR 15 min forment un même niveau", "default": 0.6},
+    "ZONEORD_REC_ZONE_WIDTH_ATR":      {"label": "Ordres sur zone (fenêtre récente) - largeur maximale d'un niveau en ATR 15 min", "default": 2.0},
+    "ZONEORD_REC_MAX_DIST_FRAC":       {"label": "Ordres sur zone (fenêtre récente) - distance maximale du prix au niveau, en part de la hauteur de la fenêtre (0,6 = 60 %)", "default": 0.6},
+    "ZONEORD_REC_MIN_RANGE_ATR":       {"label": "Ordres sur zone (fenêtre récente) - hauteur minimale de la fenêtre en ATR 15 min (sinon : bruit, pas d'ordre)", "default": 6.0},
+    "ZONEORD_REC_SL_ATR":              {"label": "Ordres sur zone (fenêtre récente) - stop au-delà du niveau de N x ATR 15 min", "default": 1.0},
+    "ZONEORD_JOURNAL_ON":              {"label": "Ordres sur zone - journal du contexte à l'entrée : tendance H1, panier, flux 5/15/30 min, positions déjà ouvertes dans le même sens (1/0 ; v4.602, observation seule)", "default": 1},
+    "ZONEORD_M15_COUNTER_BLOCK":       {"label": "Ordres sur zone - pas d'entrée contre la tendance M15 : vente si M15 haussier, achat si M15 baissier (1/0 ; v4.587)", "default": 1},
+    "ZONEORD_REC_BREAK_ATR":           {"label": "Ordres sur zone (fenêtre récente) - niveau considéré cassé au-delà de N x ATR 15 min (ordre annulé)", "default": 1.0},
+    "ZONEORD_REC_EXPIRY_H":            {"label": "Ordres sur zone (fenêtre récente) - un ordre non déclenché est annulé après N heures", "default": 4},
+    "ZONEORD_LOCK_ON":                 {"label": "Ordres sur zone - verrou progressif du stop : le stop garantit une part du gain maximal (1/0)", "default": 1},
+    "ZONEORD_LOCK_ARM_FRAC":           {"label": "Ordres sur zone - le verrou démarre quand le gain maximal atteint cette part de la distance à l'objectif (0,33 = un tiers)", "default": 0.33},
+    "ZONEORD_LOCK_FRACTION":           {"label": "Ordres sur zone - part du gain maximal garantie par le stop (0,65 = 65 % ; entre 0,05 et 0,95)", "default": 0.65},
+    "ZONEORD_HOLD_H":                  {"label": "Ordres sur zone - durée maximale d'une position en heures (0 = illimitée). En gain à l'échéance, le trade n'est pas coupé : le suiveur s'enclenche et il court tant qu'il progresse", "default": 6},
+    "ZONEORD_LIVE":                    {"label": "Ordres sur zone - LIVE (1) ou paper (0). À passer à 1 seulement après avoir jugé les résultats paper", "default": 0},
+    "ZONEORD_ZONE_MAX_WIDTH_ATR":      {"label": "Ordres sur zone - largeur maximale d'une zone en ATR Daily (évite qu'une consolidation forme une zone géante ; 0 = réglage Top-Down)", "default": 1.0},
+    "ZONEORD_ZONE_H4":                 {"label": "Ordres sur zone - zones calculées sur le H4 (1, réactives : pivot confirmé en 8 h) ou sur le Daily (0, confirmé en 2 jours)", "default": 1},
+    "ZONEORD_MIN_TOUCHES":             {"label": "Ordres sur zone - nombre minimal de contacts d'une zone (2 : un pic isolé ne forme pas une zone)", "default": 2},
+    "ZONEORD_SL_MAX_ATR":              {"label": "Ordres sur zone - stop au plus à N x ATR Daily au-delà du bord de la zone (0 = au-delà de toute la zone)", "default": 1.0},
+    "ZONEORD_MIN_DIST_ATR":            {"label": "Ordres sur zone - distance minimale du prix à la zone, en ATR Daily (0,1 : seul un prix déjà dans la zone est refusé)", "default": 0.1},
+    "ZONEORD_MAX_DIST_ATR":            {"label": "Ordres sur zone - distance maximale du prix à la zone, en ATR Daily (1,5 ≈ ce que le prix parcourt en 2 jours ; un ordre plus loin est annulé au-delà de 1,5 fois cette valeur)", "default": 1.5},
+    "ZONEORD_CONFIRM_PCT":             {"label": "Ordres sur zone - rebond de confirmation depuis le plus bas / haut après retour au niveau (%)", "default": 0.1},
+    "ZONEORD_SL_BUFFER_ATR":           {"label": "Ordres sur zone - stop placé au-delà de la zone de N x ATR Daily", "default": 0.3},
+    "ZONEORD_SL_MAX_PCT":              {"label": "Ordres sur zone - stop maximal accepté (% du prix) ; au-delà, pas d'ordre", "default": 6.0},
+    "ZONEORD_MIN_RR":                  {"label": "Ordres sur zone - gain visé minimal en multiples du stop", "default": 1.5},
+    "ZONEORD_TP_BUFFER_PCT":           {"label": "Ordres sur zone - objectif placé avant la zone opposée (tampon, % du prix)", "default": 0.3},
+    "ZONEORD_MAX_RR":                  {"label": "Ordres sur zone - objectif plafonné à N fois le stop (ensuite le suiveur laisse courir)", "default": 4.0},
+    "ZONEORD_NOTIONAL_USD":            {"label": "Ordres sur zone - taille de l'ordre (notionnel, $)", "default": 60.0},
+    "ZONEORD_LEVERAGE":                {"label": "Ordres sur zone - levier", "default": 3},
+    "ZONEORD_MAX_ORDERS":              {"label": "Ordres sur zone - nombre maximal d'ordres programmés en même temps", "default": 5},
+    "ZONEORD_EXPIRY_H":                {"label": "Ordres sur zone - un ordre non déclenché est annulé après N heures", "default": 48},
+    "ZONEORD_BREAK_ATR":               {"label": "Ordres sur zone - zone considérée cassée au-delà de N x ATR Daily (ordre annulé)", "default": 0.5},
+    "ZONEORD_TRAIL_PCT":               {"label": "Ordres sur zone - suiveur après l'objectif (% du prix, au moins un quart du stop)", "default": 1.0},
+    "MTF_RANGE_MAX_ATR":               {"label": "Top-down - fourchette : hauteur maximale en ATR Daily pour parler de consolidation", "default": 7.0},
     "MTF_RISK_PCT":                    {"label": "Top-down - risque par trade (% du capital)", "default": 0.5},
     "MTF_MIN_RR":                      {"label": "Top-down - rapport gain/risque minimal", "default": 1.5},
     "MTF_MAX_NOTIONAL_USD":            {"label": "Top-down - notionnel maximal par trade ($)", "default": 30.0},
@@ -1100,11 +1274,15 @@ ADVANCED_SETTINGS = {
     "SUPSW_TP_LEV1":            {"label": "Swing Support · SELON LE LEVIER — objectif en % du prix quand le levier est ×1", "default": 2.0},
     "SUPSW_TP_LEV2":            {"label": "Swing Support · SELON LE LEVIER — objectif en % du prix quand le levier est ×2", "default": 1.5},
     "SUPSW_TP_LEV3":            {"label": "Swing Support · SELON LE LEVIER — objectif en % du prix quand le levier est ×3 ou plus", "default": 1.0},
-    "TRENDF_ENABLED":           {"label": "Tendance - actif (1) ou eteint (0). PAPER uniquement ; entree quand Daily ET H4 confirment, on reste tant que la tendance tient", "default": 0},
+    "TRENDF_ENABLED":           {"label": "Tendance - actif (1) ou eteint (0). Paper, ou reel si TRENDF_LIVE_ON = 1 ; entree quand Daily ET H4 confirment, on reste tant que la tendance tient", "default": 0},
     "TRENDF_ALLOW_SHORT":       {"label": "Tendance - autoriser les SHORT quand la tendance confirmee est baissiere (1 = oui)", "default": 1},
+    "TRENDF_PARALLEL":          {"label": "Tendance - ouvrir en paper meme si un AUTRE mode tient deja l actif (emplacement separe ; 1 = oui, jamais pour xyz:)", "default": 1},
     "TRENDF_RISK_PCT":          {"label": "Tendance - perte au stop initial = N % du capital (dimensionne la taille)", "default": 1.0},
+    "TRENDF_FIXED_NOTIONAL_USD": {"label": "Tendance - notionnel FIXE par trade ($ = marge x levier ; 120 = 40 $ x 3 ; 0 = dimensionnement par le risque)", "default": 120.0},
     "TRENDF_MAX_NOTIONAL_USD":  {"label": "Tendance - notionnel maximal par trade ($, paper)", "default": 60.0},
-    "TRENDF_LEVERAGE":          {"label": "Tendance - levier (paper)", "default": 3},
+    "TRENDF_LEVERAGE":          {"label": "Tendance - levier (paper et reel)", "default": 3},
+    "TRENDF_LIVE_ON":           {"label": "Tendance - REEL : 1 = Tendance passe de vrais ordres sur Hyperliquid (stop natif suivi automatiquement) ; 0 = paper. A n activer qu apres un echantillon paper suffisant", "default": 0},
+    "TRENDF_LIVE_MAX_NOTIONAL_USD": {"label": "Tendance - REEL : notionnel maximal par trade ($, minimum Hyperliquid 10 $)", "default": 15.0},
     "TRENDF_MAX_TRADES":        {"label": "Tendance - positions simultanees au plus", "default": 3},
     "TRENDF_STOP_ATR":          {"label": "Tendance - distance du stop suiveur (multiple de l ATR H4)", "default": 3.0},
     "TRENDF_MIN_STOP_PCT":      {"label": "Tendance - distance minimale du stop (% du prix)", "default": 0.8},
@@ -1123,6 +1301,24 @@ ADVANCED_SETTINGS = {
     "TRENDF_EXIT_H1":           {"label": "Tendance - sortie sur H1 : 1 = H1 franchement retournee ; 2 = des que H1 n est plus dans le sens (neutre inclus) ; 0 = ignoree", "default": 0},
     "TRENDF_LOCK_ARM_PCT":      {"label": "Tendance - gain acquis : une fois le gain maximal atteint N % du prix, on le protege (0 = desactive)", "default": 0.0},
     "TRENDF_LOCK_GIVEBACK_PCT": {"label": "Tendance - gain acquis : on sort si le gain retombe de N % de son maximum (ex. 35)", "default": 35.0},
+    "TRENDF_BE_ARM_PCT":        {"label": "Tendance - point d'equilibre : des que le gain maximal atteint N % du prix, le stop remonte au prix d'entree (0 = desactive)", "default": 3.0},
+    "TRENDF_TRAIL_ARM_PCT":     {"label": "Tendance - suiveur serre : des que le gain maximal atteint N % du prix, le stop suit le meilleur prix de pres (0 = desactive)", "default": 8.0},
+    "TRENDF_TRAIL_TOL_PCT":     {"label": "Tendance - suiveur serre : tolerance en % du prix d'entree sous le meilleur prix (ex. 1)", "default": 1.0},
+    "ZONEORD_BTC_TRADE_BLOCK":  {"label": "Auto zone - 1 = pas de trade (hors BTC et or) contraire a un trade BTC Auto zone deja ouvert (v4.643)", "default": 1},
+    "SCALP_RADAR_ON":           {"label": "Scalp - radar de grappe (v4.650, observation seule) : 1 = actif", "default": 1},
+    "SCALP_RADAR_MIN_N":        {"label": "Scalp - radar de grappe : nombre minimal d'actifs enclenches dans le meme sens (v4.650)", "default": 4},
+    "SCALP_RADAR_WINDOW_SEC":   {"label": "Scalp - radar de grappe : fenetre en secondes (v4.650)", "default": 300},
+    "SELECTION_PENALTY_ON":     {"label": "Selection - actifs alourdis SOL, LINK, TAO (v4.640) : Scalp = note reduite, Auto zone = gain/risque minimal releve, tous passent en dernier (1 = actif, 0 = desactive)", "default": 1},
+    "SCALP_PENALTY_SCORE_PTS":  {"label": "Scalp - points retires a la note des actifs alourdis (v4.640)", "default": 8},
+    "ZONEORD_PENALTY_RR_EXTRA": {"label": "Auto zone - points ajoutes au gain/risque minimal des actifs alourdis (v4.640)", "default": 0.5},
+    "SCALP_ENTRY_GATE_ON":      {"label": "Scalp - entree quand (v4.638), SHORTS seulement : Kijun M5 qui descend et pas d egaux hauts M15 proches (1 = actif, 0 = desactive)", "default": 1},
+    "SCALP_GATE_KIJUN_MAX":     {"label": "Scalp - entree quand : pente maximale de la Kijun M5 (en % du prix sur 5 bougies) pour prendre un short", "default": -0.26},
+    "SCALP_GATE_EQH_MIN_PCT":   {"label": "Scalp - entree quand : distance minimale (%) aux egaux hauts M15 au-dessus du prix pour prendre un short", "default": 2.0},
+    "TRENDF_LOCK2_ARM_PCT":     {"label": "Tendance - verrou de pic (v4.634) : des que le gain maximal atteint N % du prix, le stop garde une part de ce gain (0 = desactive)", "default": 6.0},
+    "TRENDF_ADVERSE_CAP_PCT":   {"label": "Tendance - OPTION limite de perte fixe (v4.646) : tant que le gain maximal est sous le point d'equilibre, le stop reste a au plus N % du prix d'entree (0 = desactive, defaut)", "default": 0.0},
+    "TRENDF_STRUCT_EXIT_ON":    {"label": "Tendance - sortie sur changement de situation (v4.647) : 1 = sortie si une bougie H1 cloture au-dela du plus haut (short) / plus bas (long) des N dernieres heures, tant que le gain maximal < point d'equilibre", "default": 1},
+    "TRENDF_STRUCT_BARS":       {"label": "Tendance - sortie structure : nombre d'heures (bougies H1) de reference (v4.647)", "default": 24},
+    "TRENDF_LOCK2_FRAC":        {"label": "Tendance - verrou de pic : part du gain maximal protegee (ex. 0.7 = 70 %)", "default": 0.7},
     # v4.353 — scalp Forex (sous-mode du Forex, PAPER uniquement)
     "FOREX_SCALP_ENABLED":         {"label": "Scalp Forex - active (1) ou eteint (0). PAPER uniquement ; le mode Forex n est pas modifie", "default": 0},
     "FOREX_SCALP_NOTIONAL_USD":    {"label": "Scalp Forex - notionnel par trade ($, paper)", "default": 30.0},
@@ -1141,6 +1337,14 @@ ADVANCED_SETTINGS = {
     "FOREX_SCALP_REQUIRE_1M":      {"label": "Scalp Forex - exiger la confirmation de la bougie 1 min (1/0)", "default": 1},
     "FUNDING_MAX_ANNUAL_PCT":      {"label": "Funding · PLAFOND D'ENTREE - pas d'entree si le funding annualise depasse ce niveau (%, 0 = sans plafond)", "default": 40.0},
     "FUNDING_EXCLUDE_WEAK_COINS":  {"label": "Funding · ACTIFS EXCLUS - ne plus ouvrir de Funding sur GMX et RENDER, resultats negatifs (1 = oui, 0 = non)", "default": 1},
+    "FUNDING_BE_ON":               {"label": "Funding · STOP RENTABILITE - sortir quand le gain retombe vers zero apres avoir atteint le seuil d armement (1 = oui, 0 = non)", "default": 1},
+    "FUNDING_BE_ARM_PCT":          {"label": "Funding · STOP RENTABILITE - gain maximal d armement (%, meme unite que le pic affiche)", "default": 0.2},
+    "FUNDING_BE_LOCK_PCT":         {"label": "Funding · STOP RENTABILITE - on sort quand le gain retombe a ce niveau (%)", "default": 0.05},
+    "FUNDING_ASSET_BLOCK_ON":      {"label": "Funding · ACTIF EN MAUVAISE PASSE - ne plus ouvrir sur un actif dont les derniers trades sont mauvais (1 = oui, 0 = non)", "default": 1},
+    "FUNDING_ASSET_BLOCK_MIN_TRADES": {"label": "Funding · mauvaise passe - nombre minimal de trades recents", "default": 15},
+    "FUNDING_ASSET_BLOCK_WINDOW":  {"label": "Funding · mauvaise passe - nombre de derniers trades examines par actif", "default": 20},
+    "FUNDING_ASSET_BLOCK_WINRATE": {"label": "Funding · mauvaise passe - taux de reussite en dessous duquel (%) avec un net negatif", "default": 45},
+    "FUNDING_ASSET_BLOCK_HOURS":   {"label": "Funding · mauvaise passe - un essai est permis apres N heures sans trade sur l actif (0 = jamais)", "default": 24},
     "FUNDING_STALE_ENABLED":       {"label": "Funding · SANS PROGRES - sortir un trade qui n'a jamais pris de gain apres un delai (1 = oui, 0 = non)", "default": 1},
     "FUNDING_STALE_MIN":           {"label": "Funding · SANS PROGRES - delai avant de verifier (minutes)", "default": 20},
     "FUNDING_STALE_PEAK_PCT":      {"label": "Funding · SANS PROGRES - sort si le pic de gain est reste sous ce seuil (% du prix)", "default": 0.15},
@@ -1258,6 +1462,14 @@ ADVANCED_SETTINGS = {
     "ASSET_BT_DAYS":             {"label": "Resume d actif - profondeur de l historique rejoue pour choisir la pre-programmation (jours, 30 a 180)", "default": 90},
     "FOREX_STALE_PEAK_PCT":      {"label": "Forex · SANS PROGRES - sort si le pic de gain est reste sous ce seuil (% du prix)", "default": 0.15},
     "FOREX_DSL_TRAIL_FRACTION":  {"label": "Forex - SL dynamique : distance du suiveur (fraction du gain maximal)", "default": 0.40},
+    "FOREX_DSL_WIDE_FROM_PCT":   {"label": "Forex - suiveur plus large a partir de ce pic de gain (% du prix)", "default": 0.30},
+    "FOREX_DSL_TRAIL_FRACTION_WIDE": {"label": "Forex - suiveur plus large : distance (fraction du gain maximal)", "default": 0.60},
+    "FXSWING_1M_ON":             {"label": "Swing FX - declencheur : rejet confirme sur bougies 1 min dans la zone Daily (1 = oui, 0 = non)", "default": 1},
+    "FXSWING_1M_MAX_AGE_SEC":    {"label": "Swing FX - rejet 1 min : age maximal (secondes)", "default": 300},
+    "FXSWING_1M_BARS":           {"label": "Swing FX - rejet 1 min : fenetre de bougies 1 min cherchee", "default": 15},
+    "PEAK_LOCK_ON":              {"label": "Verrou du pic, tous les modes (1 = oui, 0 = non)", "default": 1},
+    "PEAK_LOCK_ARM_PCT":         {"label": "Verrou du pic : gain maximal qui l'arme (% du prix)", "default": 1.0},
+    "PEAK_LOCK_FRACTION":        {"label": "Verrou du pic : part du gain maximal garantie (0,8 = 80 %)", "default": 0.8},
     "FOREX_TTP_FLOW_REVERSAL_MIN_PEAK_PCT": {"label": "Forex - pic minimal pour sortie sur retournement de flux (%)", "default": 0.12},
     "FOREX_ENTRY_MIN_PCT":       {"label": "Forex - entree : minimum (% de l'amplitude S/R)", "default": 5.0},
     "FOREX_ENTRY_MAX_PCT":       {"label": "Forex - entree : maximum (% de l'amplitude S/R)", "default": 30.0},
@@ -1358,14 +1570,14 @@ def get_advanced_config(email: str = Depends(require_user)):
 # (periodes, cycles, compteurs, heures) sont desormais convertis en int et
 # bornes ; None n est accepte que pour les reglages "herite" (defaut None).
 _RSI_FLOAT_THRESHOLDS = {"RSI_OVERSOLD", "RSI_OVERBOUGHT", "RSI_EXTREME_LOW", "RSI_EXTREME_HIGH"}
-_ZERO_ALLOWED_INT_KEYS = {"SUPSW_TRAIL_ON","SUPSW_REENTRY_ON","SUPSW_BTC_GATE_ON","SUPSW_RECENT_ON","SUPSW_RES_FILTER_ON","SUPSW_RIDE_ON","SUPSW_BTC_H4_MODE","SUPSW_MAX_TOUCHES","FUNDING_EXCLUDE_WEAK_COINS","FUNDING_STALE_ENABLED","FOREX_STALE_ENABLED","MANUAL_DEFAULT_SWING","FOREX_SCALP_STALE_ENABLED","FOREX_SCALP_EARLYFAIL_ENABLED","FXSWING_ENABLED","SUPSW_LEVER_SCALE","SUPSW_RESERVE_ASSETS","TRENDF_ENABLED","TRENDF_ALLOW_SHORT","TRENDF_ENTRY_MODE","TRENDF_EXIT_H4_REVERSE","TRENDF_SCALP_UNIVERSE","TRENDF_IGNORE_RESERVE","TRENDF_REQUIRE_H1","TRENDF_EXIT_H1","TRENDF_COOLDOWN_SEC","SUPSW_ENABLED","SUPSW_EXIT_REQUIRE_H4_END","SUPSW_EXIT_LEVEL","FEES_IN_STATS","FOREX_SCALP_ENABLED", "FOREX_SCALP_REQUIRE_1M", "FOREX_SCALP_COOLDOWN_SEC","MTF_USE_H4_LOWER", "MTF_SIGNAL_MAX_AGE_SEC", "MTF_DOUBLE_PATTERN_ENABLED", "MTF_TREND_PATH_ENABLED", "MTF_REQUIRE_FLOW_CONFIRM", "MTF_REQUIRE_REAL_TARGET_ZONE", "MTF_REQUIRE_H1_STRUCTURE", "SPOT_ACCUM_TREND_MODE", "ACCUMULATION_TREND_MODE",
+_ZERO_ALLOWED_INT_KEYS = {"TRENDF_STRUCT_EXIT_ON","SCALP_ENTRY_GATE_ON","SCALP_RADAR_ON","SELECTION_PENALTY_ON","ZONEORD_BTC_TRADE_BLOCK","SCALP_PENALTY_SCORE_PTS","ZONEORD_TREND_ON","ZONEORD_TREND_NO_PEAKLOCK","ZONEORD_REC_GRACE_H","ZONEORD_REC_TREND_H1","FUNDING_BE_ON","FUNDING_ASSET_BLOCK_ON","FUNDING_ASSET_BLOCK_HOURS","TRENDF_LIVE_ON","SUPSW_TRAIL_ON","SUPSW_REENTRY_ON","SUPSW_BTC_GATE_ON","SUPSW_RECENT_ON","SUPSW_RES_FILTER_ON","SUPSW_RIDE_ON","SUPSW_BTC_H4_MODE","SUPSW_MAX_TOUCHES","FUNDING_EXCLUDE_WEAK_COINS","FUNDING_STALE_ENABLED","FOREX_STALE_ENABLED","MANUAL_DEFAULT_SWING","FOREX_SCALP_STALE_ENABLED","FOREX_SCALP_EARLYFAIL_ENABLED","FXSWING_ENABLED","SUPSW_LEVER_SCALE","SUPSW_RESERVE_ASSETS","TRENDF_ENABLED","TRENDF_ALLOW_SHORT","TRENDF_PARALLEL","TRENDF_ENTRY_MODE","TRENDF_EXIT_H4_REVERSE","TRENDF_SCALP_UNIVERSE","TRENDF_IGNORE_RESERVE","TRENDF_REQUIRE_H1","TRENDF_EXIT_H1","TRENDF_COOLDOWN_SEC","SUPSW_ENABLED","SUPSW_EXIT_REQUIRE_H4_END","SUPSW_EXIT_LEVEL","FEES_IN_STATS","FOREX_SCALP_ENABLED", "FOREX_SCALP_REQUIRE_1M", "FOREX_SCALP_COOLDOWN_SEC","MTF_USE_H4_LOWER", "MTF_SIGNAL_MAX_AGE_SEC", "MTF_DOUBLE_PATTERN_ENABLED", "MTF_TREND_PATH_ENABLED", "MTF_REQUIRE_FLOW_CONFIRM", "MTF_REQUIRE_REAL_TARGET_ZONE", "MTF_REQUIRE_H1_STRUCTURE", "SPOT_ACCUM_TREND_MODE", "ACCUMULATION_TREND_MODE",
                           "CRYPTO_OFFPEAK_HOUR_START_UTC", "CRYPTO_OFFPEAK_HOUR_END_UTC",
                           "CPI_BLACKOUT_BEFORE_MIN", "CPI_BLACKOUT_AFTER_MIN",
                           "ACCUMULATION_LOSS_COOLDOWN_SEC", "SPOT_ACCUM_LOSS_COOLDOWN_SEC", "FUNDING_LOSS_COOLDOWN_SEC",
                           "ACCUMULATION_MAX_ENTRIES_PER_WINDOW", "SPOT_ACCUM_MAX_ENTRIES_PER_WINDOW",
                           "SPOT_ACCUM_SL_FLOW_MAX_WAIT_SEC", "SPOT_ACCUM_SL_PATIENCE_REQUIRE_TREND",
                           "MARKET_REGIME_FILTER_ENABLED", "SPOT_ACCUM_TRADE_HOUR_START_UTC", "ANTI_RANGE_RELATIVE_ENABLED", "SITUATION_RULES_ENABLED", "SITUATION_ALLOW_COUNTERTREND", "CONTINUATION_ENABLED", "CONTINUATION_PAPER_ONLY", "ENTRY_ENGINE_SIMPLE", "SIMPLE_ENGINE_DYNAMIC_LEVERAGE", "FUNDING_MODE_LIVE_ALLOWED", "LIVE_MIN_NOTIONAL_BUMP",
-                          "ENTRY_ENGINE_MTF", "MTF_USE_DAILY", "MTF_USE_H1",
+                          "ENTRY_ENGINE_MTF", "MTF_USE_DAILY", "MTF_USE_H1", "MTF_SCENARIO_ON", "ZONEORD_ON", "ZONEORD_LIVE", "ZONEORD_ZONE_H4", "ZONEORD_RECENT_ON", "ZONEORD_LOCK_ON", "ZONEORD_HOLD_H",
                           "SPOT_ACCUM_BYPASS_REQUIRE_TREND", "SPOT_ACCUM_BYPASS_FLOW_VETO", "SPOT_ACCUM_RISING_SUPPORT_ENABLED",
                           "SPOT_ACCUM_FRESH_BREAKOUT_COUNTER_TREND", "ACCUMULATION_FRESH_BREAKOUT_COUNTER_TREND",
                           "ACCUMULATION_BYPASS_REQUIRE_TREND", "ACCUMULATION_BYPASS_FLOW_VETO", "ACCUMULATION_TRADE_HOUR_START_UTC",
@@ -1479,7 +1691,7 @@ def _coerce_advanced_value(key: str, value):
         return False, "entre 0 et 3"
     if key == "SUPSW_EXIT_FLOW" and not -1 <= value <= 1:
         return False, "entre -1 et 1"
-    if key in ("TRENDF_ENABLED", "TRENDF_ALLOW_SHORT", "TRENDF_ENTRY_MODE", "TRENDF_SCALP_UNIVERSE", "TRENDF_IGNORE_RESERVE", "TRENDF_REQUIRE_H1") and value not in (0, 1):
+    if key in ("TRENDF_ENABLED", "TRENDF_ALLOW_SHORT", "TRENDF_PARALLEL", "TRENDF_ENTRY_MODE", "TRENDF_SCALP_UNIVERSE", "TRENDF_IGNORE_RESERVE", "TRENDF_REQUIRE_H1") and value not in (0, 1):
         return False, "1 (oui) ou 0 (non)"
     if key in ("TRENDF_EXIT_H4_REVERSE", "TRENDF_EXIT_H1") and value not in (0, 1, 2):
         return False, "0 (ignoree), 1 (franchement retournee) ou 2 (n est plus dans le sens)"
@@ -1487,10 +1699,64 @@ def _coerce_advanced_value(key: str, value):
         return False, "entre 0 et 50 % (0 = desactive)"
     if key == "TRENDF_LOCK_GIVEBACK_PCT" and not 5 <= value <= 100:
         return False, "entre 5 et 100 %"
+    if key in ("TRENDF_BE_ARM_PCT", "TRENDF_TRAIL_ARM_PCT") and not 0 <= value <= 50:
+        return False, "entre 0 et 50 % (0 = desactive)"
+    if key == "SCALP_RADAR_ON" and value not in (0, 1):
+        return False, "0 ou 1"
+    if key == "SCALP_RADAR_MIN_N" and not 2 <= value <= 20:
+        return False, "entre 2 et 20"
+    if key == "SCALP_RADAR_WINDOW_SEC" and not 60 <= value <= 1800:
+        return False, "entre 60 et 1800 s"
+    if key in ("SELECTION_PENALTY_ON", "ZONEORD_BTC_TRADE_BLOCK") and value not in (0, 1):
+        return False, "0 ou 1"
+    if key == "SCALP_PENALTY_SCORE_PTS" and not 0 <= value <= 40:
+        return False, "entre 0 et 40 points"
+    if key == "ZONEORD_PENALTY_RR_EXTRA" and not 0 <= value <= 3:
+        return False, "entre 0 et 3"
+    if key == "SCALP_ENTRY_GATE_ON" and value not in (0, 1):
+        return False, "0 ou 1"
+    if key == "SCALP_GATE_KIJUN_MAX" and not (-5 <= value <= 0):
+        return False, "entre -5 et 0"
+    if key == "SCALP_GATE_EQH_MIN_PCT" and not (0 <= value <= 10):
+        return False, "entre 0 et 10 %"
+    if key == "TRENDF_LOCK2_ARM_PCT" and not (value == 0 or 1 <= value <= 50):
+        return False, "0 (desactive) ou entre 1 et 50 %"
+    if key == "TRENDF_STRUCT_EXIT_ON" and value not in (0, 1):
+        return False, "0 ou 1"
+    if key == "TRENDF_STRUCT_BARS" and not 6 <= value <= 120:
+        return False, "entre 6 et 120 heures"
+    if key == "TRENDF_ADVERSE_CAP_PCT" and not 0 <= value <= 6:
+        return False, "entre 0 (desactive) et 6 % du prix"
+    if key == "TRENDF_LOCK2_FRAC" and not 0.1 <= value <= 0.95:
+        return False, "entre 0,1 et 0,95"
+    if key == "TRENDF_TRAIL_TOL_PCT" and not 0.1 <= value <= 10:
+        return False, "entre 0,1 et 10 %"
     if key == "TRENDF_RISK_PCT" and not 0.05 <= value <= 3:
         return False, "entre 0,05 et 3 % du capital"
+    if key == "TRENDF_FIXED_NOTIONAL_USD" and not (value == 0 or 10 <= value <= 600):
+        return False, "0 (desactive) ou entre 10 et 600 $"
+    if key in ("ZONEORD_TREND_ON", "ZONEORD_TREND_NO_PEAKLOCK") and value not in (0, 1):
+        return False, "1 (oui) ou 0 (non)"
+    if key == "ZONEORD_TREND_SL_PCT" and not 0.3 <= value <= 10:
+        return False, "entre 0,3 et 10 %"
+    if key == "ZONEORD_TREND_TP_PCT" and not 1 <= value <= 30:
+        return False, "entre 1 et 30 %"
+    if key == "ZONEORD_TREND_LOCK_ARM" and not 0.2 <= value <= 20:
+        return False, "entre 0,2 et 20 %"
+    if key == "ZONEORD_TREND_LOCK2_ARM" and value != 0 and not 0.5 <= value <= 20:
+        return False, "entre 0,5 et 20 % (0 = désactivé)"
+    if key == "ZONEORD_TREND_LOCK2_FRAC" and not 0.1 <= value <= 0.95:
+        return False, "entre 0,1 et 0,95"
+    if key == "ZONEORD_TREND_LOCK_FRAC" and not 0.1 <= value <= 0.95:
+        return False, "entre 0,1 et 0,95"
+    if key == "ZONEORD_TREND_HOLD_H" and not 1 <= value <= 72:
+        return False, "entre 1 et 72 heures"
     if key == "TRENDF_MAX_NOTIONAL_USD" and not 5 <= value <= 300:
         return False, "entre 5 $ et 300 $"
+    if key == "TRENDF_LIVE_ON" and value not in (0, 1):
+        return False, "1 (reel) ou 0 (paper)"
+    if key == "TRENDF_LIVE_MAX_NOTIONAL_USD" and not 10.5 <= value <= 300:
+        return False, "entre 10,5 $ et 300 $"
     if key == "TRENDF_LEVERAGE" and not 1 <= value <= 10:
         return False, "entre 1 et 10"
     if key == "TRENDF_MAX_TRADES" and not 1 <= value <= 8:
@@ -1513,6 +1779,20 @@ def _coerce_advanced_value(key: str, value):
         return False, "entre 0 et 172800 secondes"
     if key in ("FOREX_SCALP_ENABLED", "FOREX_SCALP_REQUIRE_1M", "FOREX_SCALP_STALE_ENABLED", "FOREX_SCALP_EARLYFAIL_ENABLED") and value not in (0, 1):
         return False, "1 (oui) ou 0 (non)"
+    if key in ("FUNDING_BE_ON", "FUNDING_ASSET_BLOCK_ON") and value not in (0, 1):
+        return False, "1 (oui) ou 0 (non)"
+    if key == "FUNDING_BE_ARM_PCT" and not 0.05 <= value <= 2:
+        return False, "entre 0,05 et 2"
+    if key == "FUNDING_BE_LOCK_PCT" and not -0.2 <= value <= 1:
+        return False, "entre -0,2 et 1"
+    if key == "FUNDING_ASSET_BLOCK_MIN_TRADES" and not 5 <= value <= 100:
+        return False, "entre 5 et 100"
+    if key == "FUNDING_ASSET_BLOCK_WINDOW" and not 5 <= value <= 200:
+        return False, "entre 5 et 200"
+    if key == "FUNDING_ASSET_BLOCK_WINRATE" and not 10 <= value <= 90:
+        return False, "entre 10 et 90 %"
+    if key == "FUNDING_ASSET_BLOCK_HOURS" and not 0 <= value <= 720:
+        return False, "entre 0 et 720 heures"
     if key in ("FUNDING_EXCLUDE_WEAK_COINS", "FUNDING_STALE_ENABLED", "FOREX_STALE_ENABLED") and value not in (0, 1):
         return False, "1 (oui) ou 0 (non)"
     if key == "FUNDING_MAX_ANNUAL_PCT" and not 0 <= value <= 1000:
@@ -2424,6 +2704,381 @@ def get_strategy_performance(strategy: str, email: str = Depends(require_user)):
     }
 
 
+@app.get("/api/strategy-performance/{strategy}/trades")
+def get_strategy_performance_trades(strategy: str, email: str = Depends(require_user)):
+    """v4.615 : liste des trades fermes comptes dans la carte Performance d'un mode (memes filtres que /api/strategy-performance/{strategy} :
+    depuis le point de reinitialisation des statistiques), pour affichage et export CSV. Lecture seule."""
+    all_closed = db.get_all_closed_trades(since=db.get_meta("stats_reset_at"))
+    rows = []
+    for t in all_closed:
+        if (t.get("strategy") or "forex") != strategy:
+            continue
+        fee = _trade_fee_usd(t)
+        gross = t.get("pnl") or 0.0
+        rows.append({"id": t.get("id"), "actif": t.get("coin"), "sens": t.get("action"), "mode": t.get("trade_mode"),
+                     "ouverture": t.get("created_at"), "fermeture": t.get("closed_at"), "entree": t.get("entry_price"), "sortie": t.get("exit_price"),
+                     "taille_usd": t.get("size_usd"), "levier": t.get("leverage"), "pnl_brut": round(gross, 4), "frais": round(fee, 4),
+                     "net": round(_row_pnl(t), 4), "pic_gain_pct": t.get("peak_pnl_pct"), "creux_pct": t.get("pnl_min_pct"), "motif": t.get("reason")})
+    rows.reverse()      # le plus recent d'abord
+    return {"strategy": strategy, "n": len(rows), "net": round(sum(r["net"] for r in rows), 4), "since": db.get_meta("stats_reset_at"), "trades": rows}
+
+
+# ── v4.627 — Onglet « TEST EN COURS » : tous les tests (mesures) en cours, avec leur avancement et un CSV des resultats concernes ──
+# Lecture seule : aucune decision de trading n en depend. Les dates « depuis » sont celles des depots (heure Marigot, UTC-4).
+def _loc_ts(y, m, d, h=0, mi=0):
+    return datetime(y, m, d, h, mi, tzinfo=timezone(timedelta(hours=-4))).timestamp()
+
+
+def _iso_ts(v):
+    try:
+        if v is None or v == "":
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _fmt_loc(v):
+    t = _iso_ts(v)
+    return "" if t is None else datetime.fromtimestamp(t, timezone(timedelta(hours=-4))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _flat(d, prefix="", out=None, depth=0):
+    out = {} if out is None else out
+    for k, v in (d or {}).items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict) and depth < 3:
+            _flat(v, key + ".", out, depth + 1)
+        elif isinstance(v, (list, tuple)):
+            out[key] = json.dumps(v, default=str)[:300]
+        else:
+            out[key] = v
+    return out
+
+
+_TEST_CACHE = {"t": 0, "rows": None}
+
+
+def _test_manual_rows():
+    if _TEST_CACHE["rows"] is None or time.time() - _TEST_CACHE["t"] > 45:
+        rows = []
+        for h in bot.manual._history_rows(full=True):
+            if h.get("status") != "closed" or h.get("mode") == "live" or not h.get("closed_at"):
+                continue
+            rows.append(h)
+        _TEST_CACHE.update(t=time.time(), rows=rows)
+    return _TEST_CACHE["rows"]
+
+
+def _is_scalp_row(h):
+    return h.get("strategy_source") == "scalp_crypto" or bool(h.get("scalp"))
+
+
+def _tests_registry():
+    t620, t619, t_prot, t_obs, t627 = _loc_ts(2026, 12, 10, 12), _loc_ts(2026, 12, 10, 0), _loc_ts(2026, 12, 10, 20, 30), _loc_ts(2026, 12, 12, 16), _loc_ts(2026, 12, 13, 12)
+    t628 = _loc_ts(2026, 12, 14, 21, 30)
+    t629 = _loc_ts(2026, 12, 15, 0, 30)
+    t630 = _loc_ts(2026, 12, 15, 10, 45)
+    t633 = _loc_ts(2026, 12, 15, 19, 30)
+    t634 = _loc_ts(2026, 12, 16, 18, 30)
+    t635 = _loc_ts(2026, 12, 16, 22, 30)
+    t637 = _loc_ts(2026, 12, 17, 21, 30)
+    t638 = _loc_ts(2026, 12, 17, 21, 30)
+    t640 = _loc_ts(2026, 12, 17, 22, 0)
+    t641 = _loc_ts(2026, 12, 17, 22, 30)
+    t644 = _loc_ts(2026, 12, 18, 9, 30)
+    t646 = _loc_ts(2026, 12, 18, 12, 0)
+    return [
+        {"id": "autozone_tendance", "nom": "Auto zone — mode tendance (verrou à +2 %, avant v4.628)", "version": "v4.620", "depuis": t620, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and bool(h.get("trend_mode")) and t620 <= (_iso_ts(h.get("opened_at")) or 0) < t628,
+         "hyp": "Dans le mode tendance (H1, H4, Daily alignés), le verrou armé à +2 % (garde 50 %) fait mieux que l'ancien réglage à +1,5 %.",
+         "ref": "Avant : 11 trades, −0,98 $, 64 % de gagnants, gain moyen 0,59 $, perte moyenne 1,28 $ (il faut ≈ 68 % de gagnants).",
+         "juge": "À ≥ 40 trades, longs et shorts séparés, par vague.", "extras": ["trend_mode", "zone_order.", "lock", "tp_run"]},
+        {"id": "autozone_lock80", "nom": "Auto zone — mode tendance : verrou à 80 % dès +4 % de pic", "version": "v4.628", "depuis": t628, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and bool(h.get("trend_mode")) and (_iso_ts(h.get("opened_at")) or 0) >= t628,
+         "hyp": "Une fois le pic de prix à +4 %, garantir 80 % du pic (au lieu de 50 %) améliore le résultat des trades du mode tendance.",
+         "ref": "Rejeu H1 200 j (513 entrées simulées) : 50 % seul −0,075 %/trade ; 80 % dès +4 % −0,004 % ; 67 trades à pic ≥ 4 % : +3,47 → +4,02 %. Exploratoire.",
+         "juge": "Au plus tôt à ≥ 40 trades du mode tendance, dont ceux à pic ≥ 4 % (rares) : comparer avec le rejeu du verrou à 50 % sur les mêmes trades (colonnes trend_obs.pk / pk_min / cr).", "extras": ["trend_mode", "trend_obs", "lock2"]},
+        {"id": "autozone_retournement", "nom": "Auto zone — mode tendance : reconnaître le retournement avant le stop de −2 %", "version": "v4.630", "depuis": t630, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and bool(h.get("trend_mode")) and (_iso_ts(h.get("opened_at")) or 0) >= t630,
+         "hyp": "Un retournement progressif (3 clôtures H1 contre + H1 sous l'EMA20, confirmé ou non par M5, H4, Daily et le flux) permet de sortir d'un trade qui a gagné avant le stop de −2 %, avec un meilleur résultat que d'attendre.",
+         "ref": "Rejeu H1 200 j (4 actifs, 513 entrées simulées) : ce signal arrive sur 19 % des trades à pic ≥ 1 % ; 26 % de ceux-ci vont jusqu'à −2 % ; sortir au signal gagne ≈ +0,02 point par trade (instable entre les deux moitiés). Seuil de rentabilité estimé ≈ 40 % de continuation.",
+         "juge": "≥ 40 trades du mode tendance : pour chaque signal (colonnes trend_obs.sig_*_g / _pk / _min et trend_obs.ev), comparer le gain au premier passage du signal avec le résultat final réel ; part des trades signalés qui vont au stop ; M5 et flux, impossibles à rejouer sur l'historique, sont mesurés ici pour la première fois. v4.632 : Ichimoku H1 / M15 ajouté (sig_ih_kij, sig_ih_nuage, sig_ih_tk, sig_im_*, sig_c3_ih_kij ; état à l'ouverture dans trend_obs.ich0) : à lire seulement parmi les trades ouverts depuis la v4.632.", "extras": ["trend_obs", "trend_mode"]},
+        {"id": "autozone_geometrie", "nom": "Auto zone — géométrie A / B / C : le rapport gain visé / stop sépare-t-il les trades ?", "version": "v4.633", "depuis": t633, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and bool((h.get("zone_order") or {}).get("geo")) and (_iso_ts(h.get("opened_at")) or 0) >= t633,
+         "hyp": "Les trades dont la cible B (zone opposée) est au moins 2 fois plus loin que le stop A (R brut ≥ 2, entrée C proche de A : place de C ≤ 33 % du segment A–B) ont un meilleur résultat net que ceux à R brut < 2. Partition fixée à l'avance : R brut ≥ 2 contre < 2 ; seuil de place de C : 33 %.",
+         "ref": "Aucune mesure avant : la place avant la zone suivante et la largeur de zone n'étaient enregistrées sur aucun des 559 trades Auto zone. Repères : à R = 1 il faut > 50 % de gagnants (frais compris), à R = 2 environ 37 % ; référence historique 56 % de gagnants, net moyen −0,065 % par trade.",
+         "juge": "≥ 40 trades avec géométrie, longs et shorts séparés, par vague ; comparer net par trade, part de gagnants et part de stops entre R brut ≥ 2 et < 2 (colonnes geo_R_brut, geo_R, geo_pos_C_pct, geo_B_type ; le mode tendance impose son propre stop / objectif : lire geo_sl_final_pct / geo_tp_final_pct).", "extras": ["zone_order.", "trend_mode"]},
+        {"id": "autozone_entrees_manquees", "nom": "Auto zone — entrées non prises en tendance (cible : 14 jours d'observation)", "version": "v4.629", "depuis": t629, "cible": 14, "source": "zonemiss",
+         "filtre": None, "unite": "jours",
+         "hyp": "En tendance persistante (H1, H4, Daily alignés), les occasions perdues viennent surtout de l'absence de zone, pas du plafond d'ordres ni de l'actif déjà pris.",
+         "ref": "Aucune mesure avant : jamais plus de 5 trades ouverts en même temps ; 18 ordres annulés « position déjà ouverte » depuis fin octobre.",
+         "juge": "≥ 14 jours : par catégorie de refus, combien de passages en tendance alignée, et ce que le prix a fait ensuite (prix début / fin / haut / bas de l'heure). Sert à dessiner la règle « ouvrir plus de trades corrélés ».", "extras": []},
+        {"id": "autozone_zones", "nom": "Auto zone — zones, stop élargi et lecture A", "version": "v4.619", "depuis": t619, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and (_iso_ts(h.get("opened_at")) or 0) >= t619,
+         "hyp": "Lecture A : un stop à 1,1 × la distance au bord de la zone ; et un stop élargi (×1,5 / ×2) qui aurait fait mieux sur les STOP LOSS qui reviennent.",
+         "ref": "3 STOP LOSS du 10/12 : retour à l'entrée en 9–31 min, objectif atteint en 39–126 min (×1,5 : +1,66 / +1,31 / −0,82 %).",
+         "juge": "≥ 40 trades avec zone ; ≥ 30 STOP LOSS pour la partie stop élargi ; plancher en ATR à prévoir.", "extras": ["zone_order.", "stop_h", "stop_survivant", "rv042"]},
+        {"id": "autozone_rv042", "nom": "Auto zone — sortie « +0,42 % puis −0,42 % »", "version": "v4.619", "depuis": t619, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("zone_order")) and h.get("rv042") is not None and (_iso_ts(h.get("opened_at")) or 0) >= t619,
+         "hyp": "Couper un trade qui touche +0,42 % puis revient à −0,42 % protège les perdants sans trop couper les gagnants.",
+         "ref": "Rejeu de 190 trades : +1,54 $ à ±0,42 %, mais fragile (±0,30 % : −2,81 $).", "juge": "≥ 40 cas observés (la sortie n'est pas active).",
+         "extras": ["rv042", "zone_order."]},
+        {"id": "autozone_nouveaux", "nom": "Auto zone — nouveaux actifs SOL, LINK, AAVE", "version": "v4.60x", "depuis": _loc_ts(2026, 12, 8), "cible": 40, "source": "manual", "par_actif": True,
+         "filtre": lambda h: bool(h.get("zone_order")) and h.get("ticker") in ("SOL", "LINK", "AAVE") and (_iso_ts(h.get("opened_at")) or 0) >= _loc_ts(2026, 12, 8),
+         "hyp": "L'Auto zone fonctionne aussi sur SOL, LINK et AAVE.", "ref": "Aucune référence : actifs récents.", "juge": "≥ 40 trades PAR actif, par sens.", "extras": ["zone_order."]},
+        {"id": "scalp_obs", "nom": "Scalp — gain à +2 / +5 / +10 / +15 min et heure du pic", "version": "v4.627", "depuis": t627, "cible": 200, "source": "manual",
+         "filtre": lambda h: _is_scalp_row(h) and bool(h.get("scalp_obs")) and (_iso_ts(h.get("opened_at")) or 0) >= t627,
+         "hyp": "Une sortie plus rapide des trades qui ne progressent pas réduit la perte (44 % des trades Scalp n'atteignent jamais +0,3 % et perdent −267,7 $ sur 1 500).",
+         "ref": "1 500 trades : brut +2,60 $, frais −107,51 $, net −104,91 $ ; rebond avec H1 et H4 pour : −0,07 $ par trade.",
+         "juge": "≥ 200 trades, par type de setup et par sens ; la règle reste à définir sur ces mesures.", "extras": ["scalp_obs.", "scalp.kind", "scalp.score"]},
+        {"id": "tendance_protections", "nom": "Tendance — protections actives (point d'équilibre +3 %, suiveur serré +8 %)", "version": "v4.616 / v4.622", "depuis": t_prot, "cible": 40, "source": "tendance",
+         "filtre": None, "hyp": "Les protections gardent une partie des gains sans couper les tendances.",
+         "ref": "Avant (44 trades, sans protection) : +5,39 $, 36 % de gagnants, gain moyen 1,24 $, perte moyenne 0,51 $. Les trades ouverts avant le 10/12 20:30 sont marqués « hérité ».",
+         "juge": "≥ 40 trades ouverts après le dépôt, par sens et par vague.", "extras": []},
+        {"id": "tendance_verrou70", "nom": "Tendance — verrou de pic : 70 % du gain maximal gardés dès +6 % de pic", "version": "v4.634", "depuis": t634, "cible": 40, "source": "tendance",
+         "filtre": None, "hyp": "Dès +6 % de pic de prix, garder 70 % du pic protège les gains dans la zone 6 à 8 % (où le suiveur serré n'est pas armé) sans couper les tendances qui continuent. Choix de l'utilisateur ; non décidé par le rejeu.",
+         "ref": "Rejeu 32 trades Tendance (BTC, ETH, TAO, SUI, shorts, baisse de 7 semaines ; exploratoire) : 70 % dès 6 % = +0,14 point par trade, 1 seul trade concerné ; 70 % dès 5 % = −0,47 point (7 trades, 5 pires). Deux cas ETH observés en direct (pic 6,64 % et 6,29 %) avec 0,64 % puis 0,29 % de gain garanti.",
+         "juge": "≥ 40 trades ouverts après le dépôt, par sens et par vague ; compter les trades dont le pic dépasse 6 % (motif « verrou 70 % du pic »), le gain obtenu et le pic atteint ensuite (les trades coupés auraient-ils continué ?). Annulation : TRENDF_LOCK2_ARM_PCT = 0.", "extras": []},
+        {"id": "tendance_structure", "nom": "Tendance — sortie sur changement de situation : clôture H1 au-delà du plus haut / plus bas des 24 h (résistance ou support déplacé contre le trade)", "version": "v4.647", "depuis": t646, "cible": 20, "source": "tendance",
+         "filtre": None, "hyp": "Quand une bougie H1 clôture au-delà de l'extrême des 24 h précédentes contre le trade, avant que le gain maximal atteigne +3 %, la situation a changé : sortir limite les grosses pertes sans couper les futurs gagnants.",
+         "ref": "Rejeu exploratoire sur 32 trades Tendance (BTC, ETH, TAO, SUI, PAXG ; 17/11–17/12 ; bougies H1 reconstruites depuis l'enregistreur de flux) : 8 déclenchements, tous sur des perdants, 0 gagnant coupé, +4,5 $ ; 12 h : 11 déclenchements, +5,4 $ (1 gagnant coupé −1,2 $) ; 48 h : +3,6 $. Autres signaux testés et rejetés : clôture H4 contre l'EMA50 (−1,9 $, coupe un gagnant de +8,5 $), flux net 12 h contre le trade (−7,9 $, 7 gagnants coupés), retournement H1 EMA50 (souvent déjà vrai à l'entrée). BTC #13434 non évalué (flux arrêté avant sa fin).",
+         "juge": "≥ 20 trades après le dépôt : sorties « SORTIE STRUCTURE », leur net comparé au stop qui aurait suivi (le trade serait-il revenu ?), gagnants coupés ; confirmer dans les deux moitiés. Retour arrière : TRENDF_STRUCT_EXIT_ON = 0. Option fixe : TRENDF_ADVERSE_CAP_PCT (0 par défaut).", "extras": ["motif"]},
+        {"id": "auto_croise_btc", "nom": "Auto zone — trade alt croisant un trade BTC de sens opposé (sortie anticipée ?)", "version": "v4.644", "depuis": t644, "cible": 20, "source": "manual",
+         "filtre": lambda h: bool(h.get("btc_cross")) and (_iso_ts(h.get("opened_at")) or 0) >= t644,
+         "hyp": "Un trade Auto zone alt qui évolue contre lui pendant qu'un trade BTC Auto zone de sens opposé est ouvert va plus souvent jusqu'au stop de −2 % ; le sortir tôt (ex. à −1 %) coûterait moins que le laisser courir.",
+         "ref": "286 trades Auto zone : 7 trades alt ont croisé un BTC opposé (−0,75 $, 3 gagnants / 4 perdants, pire creux −1,6 %) contre +6,57 $ pour 235 autres. n trop petit ; sorties anticipées déjà testées ailleurs : neutres ou négatives. Aucune règle de sortie posée.",
+         "juge": "≥ 20 cas : pour chaque trade, comparer le résultat final au résultat qu'aurait eu une sortie au 1er passage à −1 % (colonnes bx_*, bx_m1 = minutes à −1 %) ; n'envisager une règle que si la sortie bat le trade laissé courir dans les deux moitiés.", "extras": ["btc_cross."]},
+        {"id": "paxg_autozone", "nom": "PAXG (or) en Auto zone — évaluation de l'actif, en parallèle d'un trade Top-Down ou manuel", "version": "v4.641", "depuis": t641, "cible": 30, "source": "manual",
+         "filtre": lambda h: str(h.get("ticker") or "").upper() == "PAXG" and bool(h.get("zone_order")) and (_iso_ts(h.get("opened_at")) or 0) >= t641,
+         "hyp": "Les zones Auto zone fonctionnent aussi sur l'or (PAXG) : mêmes règles, sans filtre BTC (l'or ne suit pas BTC), un trade Auto zone par actif même si Top-Down ou un trade manuel est ouvert.",
+         "ref": "Aucune : PAXG n'a jamais été tradé en Auto zone. Évaluation de l'actif, paper seulement.",
+         "juge": "≥ 30 trades, longs et shorts séparés, par vague ; comparer le net et le taux de gagnants à ceux des autres actifs Auto zone (17/11–17/12 : 129 trades, +7,01 $). Réglage : ZONEORD_COEXIST_ASSETS.", "extras": ["zone_order.kind", "motif"]},
+        {"id": "selection_alourdis", "nom": "Sélection — actifs alourdis SOL, LINK, TAO (note Scalp −8, gain/risque Auto zone +0,5, passage en dernier)", "version": "v4.640", "depuis": t640, "cible": 30, "source": "manual",
+         "filtre": lambda h: str(h.get("ticker") or "").upper() in ("SOL", "LINK", "TAO") and (_iso_ts(h.get("opened_at")) or 0) >= t640 and (_is_scalp_row(h) or bool(h.get("zone_order"))),
+         "hyp": "SOL, LINK et TAO perdent plus que les autres actifs (Auto zone : −5,10 $ pour 59 trades contre +12,11 $ pour 70 autres ; Scalp : TAO −5,34 $ à 17 % de gagnants). Les rendre plus difficiles à prendre et les faire passer après les autres dans les grappes améliore le résultat de ces actifs et du total.",
+         "ref": "17/11–17/12 : Auto zone SOL −2,58 $ (43 % de gagnants), LINK −3,59 $ (47 %), TAO −1,30 $ (64 %) ; Scalp TAO −5,34 $ dans les deux moitiés, SOL et LINK instables d'une moitié à l'autre. Exploratoire : 11 à 19 trades par actif en Auto zone ; choix décidé par l'utilisateur.",
+         "juge": "≥ 30 trades de ces trois actifs après le dépôt, par mode et par vague : net, gagnants, nombre de trades par jour (avant : SOL+LINK+TAO ≈ 4 par jour en Auto zone) ; si leur résultat reste négatif dans les deux moitiés, on les exclut ; sinon on lève l'alourdissement (SELECTION_PENALTY_ON = 0). Suivi par actif : /api/suivi/actifs.", "extras": ["scalp.penal.", "scalp.kind"]},
+        {"id": "trades_en_difficulte", "nom": "Trades en difficulté — état du marché au 1er passage à −0,5 % puis −1 % contre le trade", "version": "v4.640", "depuis": t640, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("stress5") or h.get("stress10")) and (_iso_ts(h.get("opened_at")) or 0) >= t640,
+         "hyp": "L'état du marché (CVD, carnet pour BTC/ETH/PAXG, déplacement, FVG, session) au moment où un trade passe à −0,5 % ou −1 % distingue les trades qui reviennent de ceux qui vont au stop de −2 %.",
+         "ref": "Sur 38 trades Auto zone passés par −1 % (17/11–16/12) : 23 finis en stop (−27,89 $), 12 récupérés (+8,38 $) ; le flux des 15 min avant ne les sépare pas (corrélation −0,04) ; stop à 1 % : −2,3 points ; flux, BTC, bougies H1 contre : aucun effet. Exploratoire.",
+         "juge": "≥ 40 trades passés par −1 % après le dépôt, longs et shorts séparés, par vague : comparer les variables mesurées (colonnes st5_* et st10_*) entre les trades récupérés et ceux finis en stop ; une variable n'est retenue que si elle sépare dans les deux moitiés.", "extras": ["stress5.", "stress10.", "motif"]},
+        {"id": "scalp_gate_short", "nom": "Scalp — « entrée quand » des shorts : Kijun M5 qui descend (≤ −0,26 %) et pas d'égaux hauts M15 à moins de 2 % au-dessus", "version": "v4.638", "depuis": t638, "cible": 40, "source": "manual",
+         "filtre": lambda h: _is_scalp_row(h) and str(h.get("direction") or "").lower() == "short" and (h.get("scalp") or {}).get("gate") is not None and (_iso_ts(h.get("opened_at")) or 0) >= t638,
+         "hyp": "En paper, les shorts Scalp pris seulement quand la Kijun M5 descend nettement et qu'aucune zone de liquidité (égaux hauts M15) n'est proche au-dessus font un meilleur résultat par trade que l'ensemble des shorts, sans tomber sous 3 trades par jour.",
+         "ref": "Historique 17/11–16/12 (exploratoire, seuils tirés de ces données) : 521 shorts, 50 % de gagnants, brut +0,018 %, net −33,8 $ ; avec les deux conditions : 160 trades (5,2 par jour), 57 % de gagnants, brut +0,171 %, net +11,7 $ (moitiés +0,193 / +0,154).",
+         "juge": "≥ 40 shorts pris après le dépôt, par vague : gagnants, brut par trade, net, trades par jour ; comparer aux signaux écartés (motif « e_gate », résultat à 60 min). Si moins de 3 trades par jour sans amélioration, assouplir (seuils SCALP_GATE_KIJUN_MAX / SCALP_GATE_EQH_MIN_PCT). Longs non touchés.", "extras": ["scalp.gate.", "scalp.kind"]},
+        {"id": "scalp_entree", "nom": "Scalp — l'entrée : géométrie A / B / C, chemin déjà fait, microstructure (flux, carnet, FVG, sessions, macro)", "version": "v4.637", "depuis": t637, "cible": 200, "source": "manual",
+         "filtre": lambda h: _is_scalp_row(h) and bool((h.get("scalp") or {}).get("geo") or (h.get("scalp") or {}).get("mi")) and (_iso_ts(h.get("opened_at")) or 0) >= t637,
+         "hyp": "Mesure seule : quelles variables de géométrie (position de C dans la zone, distance au niveau, stop face à l'ATR) et de microstructure (flux, carnet, FVG, sessions, macro) séparent les scalps gagnants des perdants ? Corrigé v4.640 : l'hypothèse « entrées en poursuite » (run1h grand) n'est PAS confirmée par les données du 17/11 au 16/12 (run1h élevé ≈ égal ou légèrement meilleur).",
+         "ref": "5 jours (12–17/12, 44 trades) : 39 trades sur 44 en « continuation » (46 % de gagnants) ; 21 stops dont 7 jamais en gain (pic < 0,1) et seulement 2 au-dessus de +0,3 ; 40 trades sur 44 avec stop < 1 ATR M15. Aucune référence pour run1h / pos_c / flux : exploratoire.",
+         "juge": "≥ 200 trades, par type de setup (continuation / rebond) et par sens, par vague ; une variable n'est retenue que si elle sépare dans les deux moitiés du temps. Colonnes sg_* (géométrie) et mi_s_* (microstructure) de l'historique.", "extras": ["scalp.geo.", "scalp.mi.", "scalp.kind"]},
+        {"id": "micro_contexte", "nom": "Microstructure à l'ordre Auto zone (création + déclenchement) et à l'entrée Tendance — CVD, carnet, déplacement, FVG, sessions, macro", "version": "v4.635", "depuis": t635, "cible": 200, "source": "manual",
+         "filtre": lambda h: bool((h.get("zone_order") or {}).get("mi_create") or (h.get("zone_order") or {}).get("mi_fire")) and (_iso_ts(h.get("opened_at")) or 0) >= t635,
+         "hyp": "Un contexte de flux (CVD qui diverge du prix, carnet déséquilibré, déplacement récent, vide de juste valeur, ouverture de Londres / New York, annonce macro proche) sépare les trades gagnants des perdants mieux que le hasard. MESURE SEULE : aucune règle ne le lit.",
+         "ref": "Aucune référence pour ces mesures. Tris précédents à hasard : flux 5/15/30 min seul (Scalp 1 792 trades : −0,087 % dans le sens vs −0,078 % contre), Ichimoku, ZigZag. Piste non confirmée (exploratoire) : flux CONTRE le sens du trade à la création, +0,19 % (n = 106) vs −0,07 % dans le sens.",
+         "juge": "≥ 200 trades avec mesure (colonnes mi_c_* à la création, mi_f_* au déclenchement), longs et shorts séparés, par vague et par actif (BTC / ETH / PAXG à part) ; une variable n'est retenue que si elle sépare dans les deux moitiés du temps. Empreinte par niveau : /api/research/flow/export.csv?what=fp.", "extras": ["zone_order.mi_create.", "zone_order.mi_fire."]},
+        {"id": "tendance_obs", "nom": "Tendance — état D1/H4/H1/M5 et flux pendant le trade", "version": "v4.625 / v4.626", "depuis": t_obs, "cible": 40, "source": "events",
+         "filtre": None, "hyp": "Un retournement H1, M5 ou flux (état « probable » ou « confirmé ») annonce la fin d'un rebond et permet une protection ciblée.",
+         "ref": "Rejeu H1 (200 j) : sortie ou verrou au retournement H1 après pic ≥ 2 % ≈ −0,05 %/trade ; « perte + retournement » ≈ 0 (±0,03 %). Flux et M5 non testables.",
+         "juge": "≥ 40 trades observés, par sens et par vague.", "extras": []},
+    ]
+
+
+def _test_rows(t):
+    """Lignes (dict plat) d'un test."""
+    if t["source"] == "manual":
+        out = []
+        for h in _test_manual_rows():
+            try:
+                if not t["filtre"](h):
+                    continue
+            except Exception:
+                continue
+            f = _flat({k: v for k, v in h.items() if k not in ("history", "log", "events")})
+            keep = {}
+            for k, v in f.items():
+                if any(k == e or (e.endswith(".") and k.startswith(e)) or (not e.endswith(".") and k.startswith(e)) for e in t["extras"]):
+                    keep[k] = v
+            net = h.get("pnl_net")
+            out.append({"id": h.get("id"), "actif": h.get("ticker"), "sens": h.get("direction"), "mode": h.get("mode"), "source": h.get("strategy_label"),
+                        "ouverture": _fmt_loc(h.get("opened_at") or h.get("created_at")), "fermeture": _fmt_loc(h.get("closed_at")), "entree": h.get("entry_price"), "sortie": h.get("exit_price"),
+                        "taille_usd": h.get("notional_usd"), "net": net, "pic_pct": h.get("peak_pct"), "creux_pct": h.get("trough_pct"), "motif": h.get("reason"), **keep})
+        out.sort(key=lambda r: str(r.get("fermeture") or ""))
+        return out
+    if t["source"] == "tendance":
+        out = []
+        for tr in db.get_all_closed_trades():
+            if (tr.get("strategy") or "") != "trend_follow":
+                continue
+            fee = _trade_fee_usd(tr)
+            o = _iso_ts(tr.get("created_at"))
+            out.append({"id": tr.get("id"), "actif": tr.get("coin"), "sens": tr.get("action"), "mode": tr.get("trade_mode"),
+                        "ouverture": tr.get("created_at"), "fermeture": tr.get("closed_at"), "entree": tr.get("entry_price"), "sortie": tr.get("exit_price"),
+                        "taille_usd": tr.get("size_usd"), "net": round(_row_pnl(tr), 4), "pic_pct": tr.get("peak_pnl_pct"), "creux_pct": tr.get("pnl_min_pct"),
+                        "motif": tr.get("reason"), "protections": "actives" if (o or 0) >= t["depuis"] else "hérité (ouvert avant le dépôt)", "frais": round(fee, 4),
+                        "rattrapage": "oui" if "rattrapage" in str(tr.get("reason") or "") else ""})
+        return out
+    if t["source"] == "zonemiss":
+        out = []
+        for e in db.zoneord_miss_since(int(t["depuis"] * 1000)):
+            hr = e["hour_ms"] / 1000.0
+            pf, pl = e.get("price_first"), e.get("price_last")
+            mv = (round((pl - pf) / pf * 100, 3) if pf and pl else None)
+            out.append({"heure_locale": _fmt_loc(hr), "actif": e["symbol"], "sens": e["side"], "categorie": e["cat"], "passages": e["n"],
+                        "passages_tendance_alignee": e["n_aligned"], "trades_auto_zone_ouverts_meme_sens_max": e["same_dir_open"],
+                        "prix_debut": pf, "prix_fin": pl, "prix_haut": e.get("price_hi"), "prix_bas": e.get("price_lo"), "mouvement_heure_pct": mv})
+        return out
+    if t["source"] == "events":
+        ev = db.trendf_events_since(int(t["depuis"] * 1000), limit=20000)
+        cols = ["asset", "side", "trade_uid", "decision", "price", "entry_ref", "sl", "exit_ts", "exit_price", "exit_reason", "pnl_pct", "hold_h", "peak_pct",
+                "d1_trend", "h4_trend", "obs_n", "obs_h1_gain", "obs_h1_pic", "obs_m5_gain", "obs_m5_pic", "obs_flux_gain", "obs_flux_pic", "obs_h4_gain",
+                "obs_h4_pic", "obs_etat_etendu_gain", "obs_etat_etendu_pic", "obs_etat_probable_gain", "obs_etat_probable_pic", "obs_etat_confirme_gain",
+                "obs_etat_confirme_pic", "obs_etat_sortie", "mi_json", "obs_json"]
+        out = []
+        for e in reversed(ev):
+            if e.get("obs_n") is None or e.get("exit_ts") is None:
+                continue
+            row = {c: e.get(c) for c in cols}
+            row["cloture_signal_utc"] = datetime.fromtimestamp(e["signal_t"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+            row["exit_ts"] = datetime.fromtimestamp(e["exit_ts"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+            out.append(row)
+        return out
+    return []
+
+
+def _test_summary(t):
+    rows = _test_rows(t)
+    if t["source"] == "zonemiss":
+        jours = {str(r.get("heure_locale"))[:10] for r in rows}
+        cats = {}
+        for r in rows:
+            if int(r.get("passages_tendance_alignee") or 0) > 0:
+                cats[r["categorie"]] = cats.get(r["categorie"], 0) + int(r["passages_tendance_alignee"])
+        return {"id": t["id"], "nom": t["nom"], "version": t["version"], "depuis": t["depuis"], "cible": t["cible"], "n": len(jours), "unite": "jours",
+                "net": None, "moy_pct": None, "gagnants_pct": None, "par_sens": {}, "refus_en_tendance_par_categorie": cats,
+                "total_lignes_csv": len(rows), "hypothese": t["hyp"], "reference": t["ref"], "jugement": t["juge"],
+                "statut": "prêt à juger" if len(jours) >= t["cible"] else "en cours"}
+    cnt = rows
+    if t["id"] == "tendance_protections":
+        cnt = [r for r in rows if r.get("protections") == "actives"]
+    n = len(cnt)
+    vals = [float(r["net"]) for r in cnt if r.get("net") is not None]
+    if t["source"] == "events":
+        vals = [float(r["pnl_pct"]) for r in cnt if r.get("pnl_pct") is not None]
+    wins = sum(1 for v in vals if v > 0)
+    side = {}
+    for r in cnt:
+        k = str(r.get("sens") or r.get("side") or "?")
+        side[k] = side.get(k, 0) + 1
+    out = {"id": t["id"], "nom": t["nom"], "version": t["version"], "depuis": t["depuis"], "cible": t["cible"], "n": n,
+           "net": round(sum(vals), 3) if vals and t["source"] != "events" else None,
+           "moy_pct": round(sum(vals) / len(vals), 3) if vals and t["source"] == "events" else None,
+           "gagnants_pct": round(wins / len(vals) * 100, 1) if vals else None, "par_sens": side,
+           "total_lignes_csv": len(rows), "hypothese": t["hyp"], "reference": t["ref"], "jugement": t["juge"],
+           "statut": "prêt à juger" if n >= t["cible"] else "en cours"}
+    if t.get("par_actif"):
+        pa = {}
+        for r in cnt:
+            pa[r.get("actif")] = pa.get(r.get("actif"), 0) + 1
+        out["par_actif"] = pa
+        out["statut"] = "prêt à juger" if pa and len(pa) >= 3 and min(pa.values()) >= t["cible"] else "en cours"
+    if t["id"] == "autozone_zones":
+        out["stop_loss"] = sum(1 for r in cnt if "STOP LOSS" in str(r.get("motif") or "").upper())
+    if t["id"] == "tendance_protections":
+        out["herites"] = len(rows) - n
+    return out
+
+
+def _suivi_actifs_calc(since_ts, min_n=30):
+    """v4.640 : resultat par actif et par mode (paper) : n, net, gagnants, par trade, moitiés de période (coupure = médiane des ouvertures du mode)."""
+    groups = {"Auto zone": [], "Scalp": [], "Tendance": []}
+    for h in _test_manual_rows():
+        o = _iso_ts(h.get("opened_at") or h.get("created_at")) or 0
+        if o < since_ts or h.get("pnl_net") is None:
+            continue
+        g = "Scalp" if _is_scalp_row(h) else ("Auto zone" if h.get("zone_order") else None)
+        if g:
+            groups[g].append((o, str(h.get("ticker") or "?"), float(h["pnl_net"])))
+    for tr in db.get_all_closed_trades():
+        if (tr.get("strategy") or "") != "trend_follow" or tr.get("trade_mode") == "live":
+            continue
+        o = _iso_ts(tr.get("created_at")) or 0
+        if o >= since_ts:
+            groups["Tendance"].append((o, str(tr.get("coin") or "?"), float(_row_pnl(tr))))
+    out = {}
+    for g, rows in groups.items():
+        if not rows:
+            out[g] = {"n": 0, "net": 0.0, "actifs": []}
+            continue
+        ts = sorted(r[0] for r in rows)
+        mid = ts[len(ts) // 2]
+        by = {}
+        for o, t, v in rows:
+            by.setdefault(t, []).append((o, v))
+        acts = []
+        for t, lst in by.items():
+            n = len(lst)
+            net = sum(v for _, v in lst)
+            h1 = sum(v for o, v in lst if o <= mid)
+            h2 = sum(v for o, v in lst if o > mid)
+            stable = n >= min_n and ((h1 > 0 and h2 > 0) or (h1 < 0 and h2 < 0))
+            acts.append({"actif": t, "n": n, "net": round(net, 2), "gagnants_pct": round(sum(1 for _, v in lst if v > 0) / n * 100), "par_trade": round(net / n, 3),
+                         "moitie1": round(h1, 2), "moitie2": round(h2, 2),
+                         "verdict": ("confirmé négatif" if stable and net < 0 else ("confirmé positif" if stable and net > 0 else ("à surveiller" if n >= min_n else f"n < {min_n}")))})
+        acts.sort(key=lambda a: a["net"])
+        out[g] = {"n": len(rows), "net": round(sum(r[2] for r in rows), 2), "actifs": acts}
+    return out
+
+
+@app.get("/api/suivi/actifs")
+def suivi_actifs(since: str = "2026-11-17", min_n: int = 30, email: str = Depends(require_user)):
+    """v4.640 : suivi du résultat par actif (lecture seule). Un actif n'est « confirmé » qu'avec au moins min_n trades et le même signe dans les deux moitiés de la période."""
+    try:
+        d = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except Exception:
+        raise HTTPException(400, "date attendue : AAAA-MM-JJ")
+    return {"depuis": since, "min_n": int(min_n), "modes": _suivi_actifs_calc(d.timestamp(), max(1, int(min_n))), "genere": time.time(),
+            "regle": "Confirmé = au moins min_n trades ET même signe du net dans les deux moitiés de la période (coupure = médiane des ouvertures du mode). Paper seulement."}
+
+
+@app.get("/api/tests")
+def tests_list(email: str = Depends(require_user)):
+    tests = []
+    for t in _tests_registry():
+        try:
+            tests.append(_test_summary(t))
+        except Exception as e:
+            tests.append({"id": t["id"], "nom": t["nom"], "version": t["version"], "erreur": f"{type(e).__name__}: {e}"})
+    return {"tests": tests, "genere": time.time(), "fuseau": "America/Marigot (UTC-4)"}
+
+
+@app.get("/api/tests/{test_id}/csv")
+def tests_csv(test_id: str, email: str = Depends(require_user)):
+    import csv
+    import io
+    t = next((x for x in _tests_registry() if x["id"] == test_id), None)
+    if t is None:
+        raise HTTPException(404, "Test inconnu")
+    rows = _test_rows(t)
+    cols = []
+    for r in rows:
+        for k in r:
+            if k not in cols:
+                cols.append(k)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    w.writerow(cols)
+    for r in rows:
+        w.writerow(["" if r.get(c) is None else (str(r[c]).replace(".", ",") if isinstance(r[c], float) else r[c]) for c in cols])
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%Hh%M")
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="test_{test_id}_{stamp}.csv"'})
+
+
 @app.get("/api/entry-diagnostics")
 def get_entry_diagnostics_all(email: str = Depends(require_user)):
     """v4.40 — SUR DEMANDE EXPLICITE, suite a un ecart de 13h sans aucun
@@ -2614,6 +3269,7 @@ def get_entry_diagnostics_all(email: str = Depends(require_user)):
         else:
             blocker_funding = f"signal {(_fs.get('direction') or '').upper()} ({_fs.get('annual_pct')}%/an) — candidat genere"
         mtf_line = None
+        scenario_line = None
         if ":" not in ticker and cfg.get("ENTRY_ENGINE_MTF", 1):
             try:  # v4.299 — lecture top-down (bougies en cache uniquement : diagnostic instantane)
                 _p = float((bot.all_mids or {}).get(ticker) or 0) or state.current_price
@@ -2647,8 +3303,13 @@ def get_entry_diagnostics_all(email: str = Depends(require_user)):
                     mtf_line = mv.get("why")
             except Exception as e_m:
                 mtf_line = f"indisponible ({e_m})"
+            try:   # v4.512 — fourchette + scenario argumente (cache seul, information)
+                scenario_line = bot.mtf_scenario(ticker, _p)
+            except Exception:
+                scenario_line = None
         results.append({
             "mtf": mtf_line,
+            "scenario": scenario_line,
             "blocker_funding": blocker_funding,
             "situation": situation,
             "levels": levels,
@@ -2660,7 +3321,9 @@ def get_entry_diagnostics_all(email: str = Depends(require_user)):
             "blocker_long": blocker_long,
             "blocker_short": blocker_short,
             "scalp": _scalp_diag_line(ticker, state),   # v4.353
-            "scalpc": (lambda: bot.manual.scalp.diag_line(ticker))() if ticker and not str(ticker).startswith("xyz:") else None,   # v4.470 : Scalp crypto
+            "scalpc": (lambda: bot.manual.scalp.diag_line(ticker))() if ticker and not str(ticker).startswith("xyz:") else None,
+            "scalp_ctx": (lambda: bot.manual.scalp.ctx_line(ticker))() if ticker and not str(ticker).startswith("xyz:") else None,
+            "scalp_flow": (lambda: bot.manual.scalp.flow_line(ticker))() if ticker and not str(ticker).startswith("xyz:") else None,      # v4.575 : flux tel que le lit le Scalp (affichage seul)      # v4.570   # v4.470 : Scalp crypto
             "fxswing": _fxswing_diag_line(ticker, state),   # v4.361
             "supsw": _supsw_diag_line(ticker, state),       # v4.362
             "trendf": _trendf_diag_line(ticker, state),     # v4.365
@@ -2846,20 +3509,28 @@ def manual_state(email: str = Depends(require_user)):
     return bot.manual.snapshot()
 
 
+@app.get("/api/manual/history_full")
+def manual_history_full(email: str = Depends(require_user)):
+    """v4.578 : historique complet (affichage / export CSV seulement : aucune decision de trading). Compresse a la main (gzip) : plusieurs milliers de lignes."""
+    import gzip as _gz
+    raw = json.dumps({"history": bot.manual._history_rows(full=True)}, default=str).encode("utf-8")
+    return Response(content=_gz.compress(raw, 5), media_type="application/json", headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
+
+
 # ── v4.421 — Mode Scalp crypto ──────────────────────────────────────────────
 _SCALP_NUM = {   # cle : (min, max, entier ?)
     "SCALP_LEVERAGE": (1, 10, True), "SCALP_NOTIONAL_USD": (10, 5000, False), "SCALP_SL_PCT": (0.2, 10, False),
-    "SCALP_TP_PCT": (0.1, 10, False), "SCALP_TOP_N": (3, 40, True), "SCALP_MIN_SCORE": (0, 100, False), "SCALP_SHORT_MIN_SCORE": (0, 100, False), "SCALP_TREND_MODE": (0, 1, True), "SCALP_CONFIRM_BARS": (0, 12, True), "SCALP_NOISE_ATR": (0, 5, False),
-    "SCALP_MIN_ATR15_PCT": (0, 2, False), "SCALP_MIN_ROOM_PCT": (0, 10, False), "SCALP_BREAK_VOL_MULT": (1, 10, False),
+    "SCALP_TP_PCT": (0.1, 10, False), "SCALP_TOP_N": (0, 100, True), "SCALP_MIN_SCORE": (0, 100, False), "SCALP_SHORT_MIN_SCORE": (0, 100, False), "SCALP_TREND_MODE": (0, 1, True), "SCALP_CONFIRM_BARS": (0, 12, True), "SCALP_NOISE_ATR": (0, 5, False),
+    "SCALP_MIN_ATR15_PCT": (0, 2, False), "SCALP_MIN_ATR5_PCT": (0, 2, False), "SCALP_M15_COUNTER_BLOCK": (0, 1, True), "SCALP_REFUS_JOURNAL_ON": (0, 1, True), "SCALP_ZZ_JOURNAL_ON": (0, 1, True), "SCALP_FLUX_JOURNAL_ON": (0, 1, True), "SCALP_RAFALE_JOURNAL_ON": (0, 1, True), "SCALP_H1STRONG_ON": (0, 1, True), "SCALP_H1STRONG_MIN": (0, 3, True), "SCALP_H1STRONG_SLOPE": (0, 5, False), "SCALP_H1STRONG_CLOUD": (0, 50, False), "SCALP_H1STRONG_CHIKOU": (0, 50, False), "SCALP_H1STRONG_ROOM": (0, 20, False), "SCALP_SL_CAP_PCT": (0, 3, False), "SCALP_TP_RR": (0, 6, False), "ZONEORD_BTC_ON": (0, 1, True), "ZONEORD_TREND_ON": (0, 1, True), "ZONEORD_TREND_NO_PEAKLOCK": (0, 1, True), "ZONEORD_TREND_SL_PCT": (0.5, 6, False), "ZONEORD_TREND_TP_PCT": (1, 20, False), "ZONEORD_TREND_LOCK_ARM": (0.2, 6, False), "ZONEORD_TREND_LOCK_FRAC": (0.2, 0.95, False), "ZONEORD_TREND_LOCK2_ARM": (0, 20, False), "ZONEORD_TREND_LOCK2_FRAC": (0.1, 0.95, False), "ZONEORD_TREND_HOLD_H": (1, 72, False), "ZONEORD_HES_ON": (0, 1, True), "ZONEORD_HES_MIN": (0, 240, False), "ZONEORD_HES_PEAK_PCT": (0, 2, False), "ZONEORD_HES_DROP_PCT": (0, 3, False), "SCALP_M5_COUNTER_BLOCK": (0, 1, True), "SCALP_MOVE1M_ON": (0, 1, True), "SCALP_BASKET_CHASE_ON": (0, 1, True), "SCALP_BASKET_CHASE_PCT": (0, 3, False), "SCALP_CHASE_TREND_EXEMPT_ON": (0, 1, True), "SCALP_CHASE_TREND_ER": (0, 1, False), "SCALP_H4_VETO_ON": (0, 1, True), "SCALP_NOPROG_ON": (0, 1, True), "SCALP_BASE_MIN_TOUCHES": (1, 6, True), "SCALP_BASE_BARS": (3, 15, True), "SCALP_BASE_RANGE_ATR": (0.2, 3, False), "SCALP_BASE_PRESS_ATR": (0.1, 2, False), "SCALP_BASE_MARGIN_ATR": (0, 1, False), "SCALP_BASE_VOL_MULT": (0, 5, False), "SCALP_BASE_MAX_EXT_ATR": (0.1, 3, False), "SCALP_BASE_SL_PAD_ATR": (0, 1, False), "SCALP_BASE_SL_MIN_PCT": (0.1, 2, False), "SCALP_BASE_SL_MAX_PCT": (0.3, 3, False), "SCALP_BASE_KILL_N": (0, 100, True), "SCALP_BASE_KILL_USD": (0, 100, False), "SCALP_BASE_KILL_HOURS": (0, 72, False), "SCALP_CTX_ON": (0, 1, True), "SCALP_CTX_MODE": (1, 2, True), "SCALP_CONF_ZONE_MAX_ATR": (0.3, 10, False), "SCALP_CONF_SL_ATR": (0, 5, False), "SCALP_SL_ATR_FLOOR_ON": (0, 1, True), "SCALP_SL_ATR_FLOOR": (0, 5, False), "SCALP_SL_FLOOR_MAX_PCT": (0.3, 5, False), "SCALP_SL_FLOOR_RR": (0.5, 5, False), "SCALP_CONF_ON": (0, 1, True), "SCALP_CONF_SHADOW_ON": (0, 1, True), "SCALP_CONF_MIN": (1, 3, True), "SCALP_CONF_MIN_TOUCHES": (1, 6, True), "SCALP_CONF_RSI": (10, 50, False), "SCALP_CONF_RR": (0.5, 5, False), "SCALP_CONF_MIN_RR": (0.1, 5, False), "SCALP_CONF_SL_MIN_PCT": (0.1, 3, False), "SCALP_CONF_SL_MAX_PCT": (0.2, 5, False), "SCALP_CONF_FEE_PCT": (0, 1, False), "SCALP_CONF_H1_STRICT": (0, 1, True), "SCALP_CONF_PAD_ATR": (0, 2, False), "SCALP_CONF_TOL_ATR": (0.1, 3, False), "SCALP_CONF_HOLD_BARS": (2, 288, True), "SCALP_FIXED_ON": (0, 1, True), "SCALP_FIXED_MARGIN_USD": (1, 1000, False), "SCALP_COMPOUND_FROM_USD": (0, 100000, False), "SCALP_FIXED_COMPOUND_PCT": (0, 50, False), "SCALP_SUS_ENTRY_END_ON": (0, 1, True), "SCALP_SUS_ENTRY_END_FRAC": (0, 1.5, False), "SCALP_NOPROG_SMART_ON": (0, 1, True), "SCALP_NOPROG_REV_MIN": (1, 30, True), "SCALP_NOPROG_MAX_MIN": (0, 240, False), "SCALP_NOPROG_FLOW_PCT": (50, 90, False), "SCALP_NOPROG_MIN": (0, 240, False), "SCALP_NOPROG_PEAK_PCT": (0, 2, False), "SCALP_PEAK_LOCK_ARM_PCT": (0, 10, False), "SCALP_PEAK_LOCK_FRACTION": (0, 1, False), "SCALP_BTC_SCALE1M_ON": (0, 1, True), "SCALP_DISP_BLOCK_ON": (0, 1, True), "SCALP_DISP_REB_H1_ON": (0, 1, True), "SCALP_BE_ARM_CONT_PCT": (0, 3, False), "SCALP_BE_ARM_REB_PCT": (0, 3, False), "SCALP_BE_ARM_CASS_PCT": (0, 3, False), "SCALP_CALM_ON": (0, 1, True), "SCALP_CALM_AMP5_PCT": (0, 2, False), "SCALP_CALM_ACC": (1, 10, False), "SCALP_CALM_DIR_PCT": (0, 2, False), "SCALP_CALM_EFF": (0, 1, False), "SCALP_MIN_ROOM_PCT": (0, 10, False), "SCALP_BREAK_VOL_MULT": (1, 10, False),
     "SCALP_MAX_CHASE_PCT": (0.05, 3, False), "SCALP_MAX_OPEN": (0, 100, True), "SCALP_MAX_PER_DAY": (0, 500, True),
     "SCALP_DAILY_LOSS_USD": (0, 10000, False), "SCALP_PAUSE_AFTER_LOSSES": (0, 20, True), "SCALP_PAUSE_MIN": (1, 1440, True),
     "SCALP_COOLDOWN_MIN": (0, 1440, True), "SCALP_ZONE_COOLDOWN_MIN": (0, 1440, True), "SCALP_SHORT_BTC_BLOCK": (0, 1, True), "SCALP_SHORT_BTC_MAX_PCT": (-2, 3, False), "SCALP_RUN_ENABLED": (0, 1, True), "SCALP_CORR_WINDOW_MIN": (30, 275, True), "SCALP_CORR_HIGH": (0.1, 0.95, False), "SCALP_BREADTH_MIN": (50, 95, True),
     "SCALP_CORR_DIR_ON": (0, 1, True), "SCALP_CORR_RELSTR_ON": (0, 1, True), "SCALP_CLUSTER_MAX": (0, 20, True), "SCALP_CLUSTER_WINDOW_MIN": (5, 240, True), "SCALP_CLUSTER_RETRACE_PCT": (0, 3, False),
-    "SCALP_DAY_OFFSET_H": (-12, 14, True), "SCALP_COMPOUND_ON": (0, 1, True), "SCALP_SLOTS": (0, 20, True), "SCALP_BETA_SIZE_ON": (0, 1, True), "SCALP_BETA_REF": (0.3, 3, False), "SCALP_BETA_MIN_FACTOR": (0.1, 1, False), "SCALP_BETA_CAP_PCT": (0, 1000, False), "SCALP_DEFENSE_LOSSES": (0, 20, True), "SCALP_DEFENSE_MIN": (5, 720, True), "SCALP_DEFENSE_SOFT": (0, 1, True), "SCALP_ASC_ON": (0, 1, True), "SCALP_ASC_ER_MAX": (0.05, 0.9, False), "SCALP_SLOPE_FILTER_ON": (0, 1, True), "SCALP_SLOPE_BARS": (6, 60, True), "SCALP_SLOPE_MIN_R2": (0, 1, False), "SCALP_ASC_ENTRY_ON": (0, 1, True), "SCALP_ASC_NEAR_LINE_PCT": (0, 3, False), "SCALP_BREAKOUT_ON": (0, 1, True), "SCALP_ASSET_BLOCK_ON": (0, 1, True), "SCALP_ASSET_BLOCK_MIN_TRADES": (5, 100, True), "SCALP_ASSET_BLOCK_WINRATE": (10, 80, False), "SCALP_ASSET_BLOCK_HOURS": (0, 720, False), "SCALP_ASC_CLOSE_STOP_ASC_ONLY": (0, 1, True), "SCALP_SHORT_BTC_SOFT_MAX_PCT": (0, 3, False), "SCALP_SHORT_BTC_SOFT_SIZE_PCT": (10, 100, False), "SCALP_SHORT_BTC_SOFT_FLOW": (0, 100, False), "SCALP_ASC_SL_ON": (0, 1, True), "SCALP_ASC_SL_ATR": (0.5, 5, False), "SCALP_ASC_SL_MAX_PCT": (0.3, 5, False), "SCALP_ASC_CLOSE_STOP_ON": (0, 1, True), "SCALP_ASC_HARD_MULT": (1, 5, False), "SCALP_GOAL_INCLUDE_MANUAL": (0, 1, True), "SCALP_DEFENSE_COUNTER": (0, 1, True), "SCALP_DEFENSE_COUNTER_SIZE_PCT": (10, 100, False), "SCALP_DEFENSE_SIZE_PCT": (10, 100, False), "SCALP_DEFENSE_ROOM_X": (0, 10, False), "SCALP_DEFENSE_SL_ATR": (0, 10, False), "SCALP_DEFENSE_DAY_PCT": (0, 50, False), "SCALP_SLOTS_USE_PCT": (5, 100, False), "SCALP_CAPITAL_USD": (10, 100000, False), "SCALP_COMPOUND_PCT": (10, 300, False), "SCALP_CAPITAL_FROM_HL": (0, 1, True), "SCALP_CAPITAL_CAP_USD": (0, 1000000, False),
+    "SCALP_DAY_OFFSET_H": (-12, 14, True), "SCALP_COMPOUND_ON": (0, 1, True), "SCALP_SLOTS": (0, 20, True), "SCALP_BETA_SIZE_ON": (0, 1, True), "SCALP_BETA_REF": (0.3, 3, False), "SCALP_BETA_MIN_FACTOR": (0.1, 1, False), "SCALP_BETA_CAP_PCT": (0, 1000, False), "SCALP_DEFENSE_LOSSES": (0, 20, True), "SCALP_DEFENSE_MIN": (5, 720, True), "SCALP_DEFENSE_SOFT": (0, 1, True), "SCALP_ASC_ON": (0, 1, True), "SCALP_ASC_ER_MAX": (0.05, 0.9, False), "SCALP_SLOPE_FILTER_ON": (0, 1, True), "SCALP_SLOPE_BARS": (6, 60, True), "SCALP_SLOPE_MIN_R2": (0, 1, False), "SCALP_ASC_ENTRY_ON": (0, 1, True), "SCALP_ASC_NEAR_LINE_PCT": (0, 3, False), "SCALP_BREAKOUT_ON": (0, 1, True), "SCALP_CONT_ON": (0, 1, True), "SCALP_CONT_SL_PCT": (0.05, 3, False), "SCALP_CONT_TP_PCT": (0.1, 5, False), "SCALP_CONT_MARGIN_PCT": (2, 100, False), "SCALP_CONT_MAX_OPEN": (0, 20, True), "SCALP_CONT_FANOUT_ON": (0, 1, True), "SCALP_CONT_BREADTH_MIN": (0, 100, False), "SCALP_CONT_PEER_CORR": (-1, 1, False), "SCALP_CONT_BARS": (6, 24, True), "SCALP_CONT_PB_MIN_ATR": (0, 5, False), "SCALP_CONT_PB_MAX_ATR": (0.3, 10, False), "SCALP_CONT_MIN_MOVE_PCT": (0, 10, False), "SCALP_CONT_MIN_R2": (0, 1, False), "SCALP_CONT_MAX_EXT_ATR": (0.5, 10, False), "SCALP_CONT_RSI_MAX": (55, 95, False), "SCALP_CONT_MOMENTUM_ON": (0, 1, True), "SCALP_CONT_FLOW_MIN": (0, 0.9, False), "SCALP_CONT_MIN_ROOM_PCT": (0, 5, False), "SCALP_CONT_VOL_MULT": (0, 5, False), "SCALP_CONT_MAX_HOLD_MIN": (5, 600, False), "SCALP_CONT_EARLY_ON": (0, 1, True), "SCALP_CONT_SHORT_ON": (0, 1, True), "SCALP_CONT_SL_ATR_ON": (0, 1, True), "SCALP_CONT_LEADER_BREADTH_ON": (0, 1, True), "SCALP_CONT_SHADOW_ON": (0, 1, True), "SCALP_LAB_ON": (0, 1, True), "SCALP_LIQ_JOURNAL_ON": (0, 1, True), "SCALP_HOLD_RUN_ON": (0, 1, True), "SCALP_SUS_ON": (0, 1, True), "SCALP_CONT_H1_BLOCK": (0, 1, True), "SCALP_SUS_MIN": (10, 120, True), "SCALP_SUS_MIN_MOVE_PCT": (0.05, 5, False), "SCALP_SUS_MIN_MOVE_ATR": (0.5, 10, False), "SCALP_SUS_MIN_ER": (0.2, 1, False), "SCALP_SUS_MAX_PB_ATR": (0.2, 5, False), "SCALP_SUS_MAX_EXT_ATR": (1, 15, False), "SCALP_SUS_RSI_MAX": (60, 99, False), "SCALP_SUS_SL_ATR": (0.5, 5, False), "SCALP_SUS_SL_MIN": (0.1, 2, False), "SCALP_SUS_SL_MAX": (0.2, 3, False), "SCALP_SUS_SL_NOISE_K": (0.5, 4, False), "SCALP_SUS_RR": (1, 6, False), "SCALP_SUS_END_PB_ATR": (0.3, 5, False), "SCALP_SUS_END_TRAIL_PCT": (0.05, 2, False), "SCALP_SUS_END_HOLD_MIN": (1, 240, True), "SCALP_LADDER_ON": (0, 1, True), "SCALP_LADDER_TP1": (0.1, 5, False), "SCALP_LADDER_TP2": (0.1, 5, False), "SCALP_LADDER_TP3": (0.1, 10, False), "SCALP_LADDER_PROG_PCT": (0, 0.5, False), "SCALP_CONT_SL_ATR": (0.5, 5, False), "SCALP_CONT_SL_MAX_PCT": (0.2, 5, False), "SCALP_CONT_TP_RR": (1, 6, False), "SCALP_CONT_TREND_BARS": (18, 72, True), "SCALP_CONT_MIN_R2_5M": (0, 1, False), "SCALP_NOSIG_ON": (0, 1, True), "SCALP_MACRO_ON": (0, 1, True), "SCALP_MACRO_BEFORE_MIN": (0, 120, True), "SCALP_MACRO_AFTER_MIN": (0, 240, True), "SCALP_NOSIG_MIN": (5, 720, True), "SCALP_NOSIG_MOVE_PCT": (0, 10, False), "SCALP_OSC_ON": (0, 1, True), "SCALP_OSC_ER_MAX": (0.02, 0.5, False), "SCALP_OSC_BOX_BARS": (6, 24, True), "SCALP_OSC_MIN_AMP_PCT": (0.2, 3, False), "SCALP_OSC_MAX_AMP_PCT": (0.5, 10, False), "SCALP_OSC_EDGE_PCT": (10, 50, False), "SCALP_OSC_EDGE_MIN_PCT": (0, 40, False), "SCALP_OSC_SL_OVERSHOOT_AMP_PCT": (0, 100, False), "SCALP_OSC_TP_SHARE_PCT": (20, 100, False), "SCALP_OSC_MIN_TP_PCT": (0.15, 2, False), "SCALP_OSC_MAX_TP_PCT": (0.3, 5, False), "SCALP_OSC_SL_MAX_PCT": (0.3, 3, False), "SCALP_OSC_RUN_TRAIL_PCT": (0.05, 2, False), "SCALP_OSC_MAX_HOLD_MIN": (5, 240, False), "SCALP_ASSET_BLOCK_ON": (0, 1, True), "SCALP_ASSET_BLOCK_MIN_TRADES": (5, 100, True), "SCALP_ASSET_BLOCK_WINRATE": (10, 80, False), "SCALP_ASSET_BLOCK_HOURS": (0, 720, False), "SCALP_ASC_CLOSE_STOP_ASC_ONLY": (0, 1, True), "SCALP_SHORT_BTC_SOFT_MAX_PCT": (0, 3, False), "SCALP_SHORT_BTC_SOFT_SIZE_PCT": (10, 100, False), "SCALP_SHORT_BTC_SOFT_FLOW": (0, 100, False), "SCALP_ASC_SL_ON": (0, 1, True), "SCALP_ASC_SL_ATR": (0.5, 5, False), "SCALP_ASC_SL_MAX_PCT": (0.3, 5, False), "SCALP_ASC_CLOSE_STOP_ON": (0, 1, True), "SCALP_ASC_HARD_MULT": (1, 5, False), "SCALP_GOAL_INCLUDE_MANUAL": (0, 1, True), "SCALP_DEFENSE_COUNTER": (0, 1, True), "SCALP_DEFENSE_COUNTER_SIZE_PCT": (10, 100, False), "SCALP_DEFENSE_SIZE_PCT": (10, 100, False), "SCALP_DEFENSE_ROOM_X": (0, 10, False), "SCALP_DEFENSE_SL_ATR": (0, 10, False), "SCALP_DEFENSE_DAY_PCT": (0, 50, False), "SCALP_SLOTS_USE_PCT": (5, 100, False), "SCALP_CAPITAL_USD": (10, 100000, False), "SCALP_COMPOUND_PCT": (10, 300, False), "SCALP_CAPITAL_FROM_HL": (0, 1, True), "SCALP_CAPITAL_CAP_USD": (0, 1000000, False),
     "SCALP_GOAL_PCT": (0, 50, False), "SCALP_GOAL_STOP_ALL": (0, 1, True), "SCALP_SAFE_WINDOW": (5, 100, True), "SCALP_SAFE_MIN_TRADES": (3, 100, True),
     "SCALP_SAFE_MIN_WINRATE": (30, 100, False), "SCALP_SAFE_REBOND_ONLY": (0, 1, True), "SCALP_SAFE_MAX_SCORE": (0, 100, False), "SCALP_SAFE_MIN_TOUCHES": (0, 10, True), "SCALP_SAFE_MIN_ROOM_PCT": (0, 10, False),
     "SCALP_CORR_SIZE_PCT": (10, 100, True), "SCALP_PEER_MIN": (0, 5, True), "SCALP_PEER_WINDOW_MIN": (5, 120, True), "SCALP_CORR_BASKET_EXIT_ON": (0, 1, True),
-    "SCALP_BASKET_EXIT_PCT": (50, 100, True), "SCALP_RUN_TRAIL_PCT": (0.05, 5, False), "SCALP_BE_ENABLED": (0, 1, True), "SCALP_FLOW_ALL_ON": (0, 1, True), "SCALP_FLOW_ALL_MIN": (0.5, 0.9, False), "SCALP_FLOW_ALL_MIN_TRADES": (5, 500, True), "SCALP_RETEST_ON": (0, 1, True), "SCALP_RETEST_BARS": (1, 24, True), "SCALP_RETEST_TOL_ATR": (0.05, 2, False), "SCALP_RETEST_BOUNCE_ATR": (0.05, 2, False), "SCALP_PEER_CORR_ONLY": (0, 1, True), "SCALP_BE_ARM_PCT": (0.1, 5, False), "SCALP_BE_LOCK_PCT": (0, 1, False), "SCALP_COUNTER_ENABLED": (0, 1, True), "SCALP_COUNTER_MIN_SCORE": (0, 100, False),
+    "SCALP_BASKET_EXIT_PCT": (50, 100, True), "SCALP_RUN_TRAIL_PCT": (0.05, 5, False), "SCALP_TTP_ON": (0, 1, True), "SCALP_TTP_ARM_PCT": (0, 5, False), "SCALP_TTP_TRAIL_PCT": (0.05, 5, False), "SCALP_BE_ENABLED": (0, 1, True), "SCALP_FLOW_ALL_ON": (0, 1, True), "SCALP_FLOW_ALL_MIN": (0.5, 0.9, False), "SCALP_FLOW_ALL_MIN_TRADES": (5, 500, True), "SCALP_RETEST_ON": (0, 1, True), "SCALP_RETEST_BARS": (1, 24, True), "SCALP_RETEST_TOL_ATR": (0.05, 2, False), "SCALP_RETEST_BOUNCE_ATR": (0.05, 2, False), "SCALP_PEER_CORR_ONLY": (0, 1, True), "SCALP_BE_ARM_PCT": (0.1, 5, False), "SCALP_BE_LOCK_PCT": (0, 1, False), "SCALP_COUNTER_ENABLED": (0, 1, True), "SCALP_COUNTER_MIN_SCORE": (0, 100, False),
     "SCALP_COUNTER_FLOW_MIN": (0.5, 0.95, False), "SCALP_COUNTER_MIN_TRADES": (5, 1000, True), "SCALP_MAX_HOLD_MIN": (0, 1440, True),
 }
 
@@ -2873,11 +3544,393 @@ class ScalpConfigBody(BaseModel):
     reset_capital: bool = False           # v4.460 : le capital compose repart du capital de depart, a partir de maintenant
 
 
+@app.get("/api/scalp/liq_events")
+def scalp_liq_events(email: str = Depends(require_user)):
+    """v4.583 : journal des ruptures de liquidite M5 (observation seule)."""
+    return {"events": bot.manual.scalp.liq_events(), "summary": bot.manual.scalp.liq_summary()}
+
+
+_CANDLE_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
+
+
+_ICHI_TFS = (("15m", "m15", 120), ("1h", "h1", 230), ("4h", "h4", 230), ("1d", "d1", 120))
+
+
+@app.get("/api/ichimoku/etat")
+def ichimoku_etat(tickers: str = "", email: str = Depends(require_user)):
+    """v4.632 : ICHIMOKU PAR ACTIF (LECTURE SEULE, aucun ordre, aucune regle). Pour chaque actif (PAXG toujours inclus) et chaque unite M15 / H1 / H4 / D1 :
+    construit l Ichimoku 9 / 26 / 52 sur les bougies CLOTUREES Hyperliquid (aucune donnee future) : nuage actuel et projete, Tenkan-Kijun, Kijun, Chikou,
+    et la lecture synthetique (haussier / baissier / dans_nuage / mixte). tickers : liste separee par des virgules (30 au plus) ; vide = PAXG, BTC, puis les actifs suivis."""
+    import time as _t
+    import mtf_analysis as _mtf
+    if bot.info is None:
+        raise HTTPException(status_code=503, detail="Connexion Hyperliquid indisponible")
+    req = [x.strip() for x in (tickers or "").split(",") if x.strip()]
+    if not req:
+        req = ["PAXG", "BTC"] + sorted({be.ticker_from_slot_key(x) for x in bot.cfg.get("SYMBOLS", [])})
+    tk, seen = [], set()
+    for x in req:
+        x = x if ":" in x else x.upper()
+        if x not in seen:
+            seen.add(x)
+            tk.append(x)
+    if "PAXG" not in seen:
+        tk.insert(0, "PAXG")
+    tk = tk[:30]
+    now_ms = int(_t.time() * 1000)
+    out, errors = [], {}
+    for t in tk:
+        row = {"actif": t, "prix": (getattr(bot, "all_mids", None) or {}).get(t)}
+        px = None
+        try:
+            px = float(row["prix"]) if row["prix"] else None
+        except Exception:
+            px = None
+        n_ok = 0
+        for tf, key, cnt in _ICHI_TFS:
+            try:
+                step = _CANDLE_MS[tf]
+                end = (now_ms // step) * step                       # derniere bougie CLOTUREE seulement
+                raw = bot.info.post("/info", {"type": "candleSnapshot", "req": {"coin": t, "interval": tf, "startTime": int(end - (cnt + 2) * step), "endTime": now_ms}})
+                cs = [{"o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])} for c in (raw or []) if int(c["t"]) < end][-cnt:]
+                f = _mtf.ichimoku_features(cs, px)
+                if f:
+                    f["lecture"] = (_mtf.ichimoku_lecture(f) or {}).get("lecture")
+                    row[key] = f
+                    n_ok += 1
+                _t.sleep(0.08)
+            except Exception as e:
+                errors.setdefault(t, f"{tf}: {type(e).__name__}")
+        if n_ok == 0:
+            errors.setdefault(t, "aucune bougie")
+        lec = [(row.get(k) or {}).get("lecture") for _, k, _ in _ICHI_TFS]
+        row["haussier_n"] = sum(1 for x in lec if x == "haussier")
+        row["baissier_n"] = sum(1 for x in lec if x == "baissier")
+        out.append(row)
+    return {"ts": now_ms, "tfs": [k for _, k, _ in _ICHI_TFS], "assets": out, "errors": errors, "version": be.BOT_VERSION}
+
+
+# ───────────────────── v4.651 — FICHE ACTIF (LECTURE SEULE) ─────────────────────
+_FICHE_TFS = (("15m", "m15", 220, "M15"), ("1h", "h1", 260, "H1"), ("4h", "h4", 260, "H4"), ("1d", "d1", 260, "Daily"))
+_FICHE_CACHE = {}
+
+
+def _fiche_rsi(cs, n=14):
+    cl = [c["c"] for c in cs]
+    if len(cl) < n + 2:
+        return None
+    g = l = 0.0
+    for i in range(1, n + 1):
+        d = cl[i] - cl[i - 1]
+        g += max(d, 0)
+        l += max(-d, 0)
+    g, l = g / n, l / n
+    for i in range(n + 1, len(cl)):
+        d = cl[i] - cl[i - 1]
+        g = (g * (n - 1) + max(d, 0)) / n
+        l = (l * (n - 1) + max(-d, 0)) / n
+    return round(100 - 100 / (1 + g / l), 1) if l > 0 else 100.0
+
+
+def _fiche_tf(cs, price, label):
+    """Lecture d un cadre de temps a partir de bougies CLOTUREES (aucune donnee future)."""
+    import mtf_analysis as _mtf
+    out = {"label": label, "bougies": len(cs)}
+    if len(cs) < 30:
+        out["erreur"] = "historique insuffisant"
+        return out
+    closes = [c["c"] for c in cs]
+    tr, ef, es = _mtf.trend(cs, 50, 200)
+    base = "EMA50 / EMA200"
+    if tr == "inconnue":                       # actif recent : pas assez de bougies pour l EMA200
+        tr, ef, es = _mtf.trend(cs, 20, 50)
+        base = "EMA20 / EMA50"
+    out["tendance"] = tr
+    out["tendance_base"] = base if tr != "inconnue" else None
+    out["ema_rapide"], out["ema_lente"] = (round(ef, 6) if ef else None), (round(es, 6) if es else None)
+    a = _mtf.atr(cs[-60:]) or 0
+    out["atr_pct"] = round(a / price * 100, 3) if price and a else None
+    out["rsi"] = _fiche_rsi(cs)
+    try:
+        zones = _mtf.find_zones(cs, pivot=2, lookback=120, merge_atr=0.6)
+        sup, res = _mtf.nearest_zones(zones, price)
+        def zj(z, sens):
+            if not z:
+                return None
+            edge = z["high"] if sens == "sup" else z["low"]
+            return {"bas": round(z["low"], 6), "haut": round(z["high"], 6), "contacts": z["touches"], "dist_pct": round((edge / price - 1) * 100, 2)}
+        out["support"], out["resistance"] = zj(sup, "sup"), zj(res, "res")
+        out["dans_zone"] = bool(sup and res and sup is res) or bool(sup and sup["low"] <= price <= sup["high"]) or bool(res and res["low"] <= price <= res["high"])
+    except Exception:
+        out["support"] = out["resistance"] = None
+    try:
+        f = _mtf.ichimoku_features(cs, price)
+        if f:
+            pos = f.get("nuage_pos")
+            out["nuage"] = {"position": {1: "au-dessus du nuage", 0: "DANS le nuage", -1: "sous le nuage"}.get(pos), "pos": pos, "dist_pct": f.get("nuage_dist_pct"),
+                            "epaisseur_pct": f.get("nuage_epais_pct"), "couleur": {1: "haussier (vert)", -1: "baissier (rouge)"}.get(f.get("nuage_couleur")),
+                            "futur": {1: "au-dessus du nuage futur", 0: "dans le nuage futur", -1: "sous le nuage futur"}.get(f.get("nuage_proj_pos")),
+                            "futur_couleur": {1: "haussier", -1: "baissier"}.get(f.get("nuage_proj_couleur")),
+                            "prix_vs_kijun_pct": f.get("p_kijun_pct"), "prix_vs_tenkan_pct": f.get("p_tenkan_pct"), "tenkan_vs_kijun_pct": f.get("tk_pct"),
+                            "chikou_pct": f.get("chikou_pct"), "lecture": (_mtf.ichimoku_lecture(f) or {}).get("lecture")}
+    except Exception:
+        pass
+    try:
+        out["haut_bas"] = {"haut_20": round(max(c["h"] for c in cs[-20:]), 6), "bas_20": round(min(c["l"] for c in cs[-20:]), 6)}
+    except Exception:
+        pass
+    return out
+
+
+@app.get("/api/actif/liste")
+def actif_liste(email: str = Depends(require_user)):
+    """v4.651 : actifs proposes dans la fiche actif (PAXG, BTC, puis les actifs suivis)."""
+    seen, out = set(), []
+    for x in ["PAXG", "BTC"] + sorted({be.ticker_from_slot_key(x) for x in bot.cfg.get("SYMBOLS", [])}):
+        x = x if ":" in x else x.upper()
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return {"actifs": out}
+
+
+@app.get("/api/actif/fiche")
+def actif_fiche(ticker: str, email: str = Depends(require_user)):
+    """v4.651 : FICHE ACTIF (LECTURE SEULE, aucun ordre, aucune regle) pour decider a la main : par cadre de temps (M15, H1, H4, Daily) la tendance (haussiere / baissiere / neutre),
+    le support et la resistance les plus proches (zones de pivots), la position du prix par rapport au nuage Ichimoku (au-dessus / dans / sous), Tenkan / Kijun / Chikou, RSI et ATR ;
+    plus la variation sur 24 h / 7 j et le flux d achats recent. Bougies cloturees uniquement. Mise en cache 60 s."""
+    import time as _t
+    if bot.info is None:
+        raise HTTPException(status_code=503, detail="Connexion Hyperliquid indisponible")
+    t = (ticker or "").strip()
+    t = t if ":" in t else t.upper()
+    if not t or len(t) > 24:
+        raise HTTPException(status_code=400, detail="Actif invalide")
+    hit = _FICHE_CACHE.get(t)
+    if hit and _t.time() - hit[0] < 60:
+        return hit[1]
+    now_ms = int(_t.time() * 1000)
+    px = (getattr(bot, "all_mids", None) or {}).get(t)
+    try:
+        px = float(px) if px else None
+    except Exception:
+        px = None
+    tfs, errors, candles = {}, {}, {}
+    for tf, key, cnt, label in _FICHE_TFS:
+        try:
+            step = _CANDLE_MS[tf]
+            end = (now_ms // step) * step
+            raw = bot.info.post("/info", {"type": "candleSnapshot", "req": {"coin": t, "interval": tf, "startTime": int(end - (cnt + 2) * step), "endTime": now_ms}})
+            cs = [{"t": int(c["t"]), "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])} for c in (raw or []) if int(c["t"]) < end][-cnt:]
+            candles[key] = cs
+            if px is None and cs and key == "m15":
+                px = cs[-1]["c"]
+        except Exception as e:
+            errors[key] = f"{type(e).__name__}"
+        _t.sleep(0.08)
+    if not px:
+        raise HTTPException(status_code=404, detail=f"Aucun prix / aucune bougie pour {t}")
+    for tf, key, cnt, label in _FICHE_TFS:
+        if key in candles:
+            tfs[key] = _fiche_tf(candles[key], px, label)
+        else:
+            tfs[key] = {"label": label, "erreur": errors.get(key, "indisponible")}
+    var = {}
+    try:
+        h1 = candles.get("h1") or []
+        if len(h1) >= 25:
+            var["h24_pct"] = round((px / h1[-25]["c"] - 1) * 100, 2)
+            w = h1[-24:]
+            var["haut_24h"], var["bas_24h"] = round(max(c["h"] for c in w), 6), round(min(c["l"] for c in w), 6)
+        h4 = candles.get("h4") or []
+        if len(h4) >= 43:
+            var["j7_pct"] = round((px / h4[-43]["c"] - 1) * 100, 2)
+    except Exception:
+        pass
+    flux = None
+    try:
+        flux = bot.manual.scalp.flow_line(t, 10)
+    except Exception:
+        pass
+    tend = {k: (v.get("tendance") if isinstance(v, dict) else None) for k, v in tfs.items()}
+    ups = sum(1 for v in tend.values() if v == "haussiere")
+    dns = sum(1 for v in tend.values() if v == "baissiere")
+    ich = {k: ((v.get("nuage") or {}).get("pos") if isinstance(v, dict) else None) for k, v in tfs.items()}
+    if ups >= 3 and dns == 0:
+        verdict = "Tendances alignées à la HAUSSE"
+    elif dns >= 3 and ups == 0:
+        verdict = "Tendances alignées à la BAISSE"
+    elif ups and dns:
+        verdict = "Tendances CONTRAIRES entre cadres de temps (prudence)"
+    else:
+        verdict = "Pas de tendance nette"
+    res = {"ticker": t, "prix": px, "variation": var, "flux": flux, "tfs": tfs, "verdict": verdict,
+           "ichimoku_resume": {k: {1: "au-dessus", 0: "dans", -1: "sous"}.get(v) for k, v in ich.items()},
+           "erreurs": errors or None, "ts": now_ms, "version": be.BOT_VERSION,
+           "avertissement": "Lecture de données publiques, aucune consigne de trading ; le bot n'en tient aucun compte."}
+    _FICHE_CACHE[t] = (_t.time(), res)
+    return res
+
+
+@app.get("/api/candles/export")
+def candles_export(tickers: str, tf: str = "1h", days: int = 30, email: str = Depends(require_user)):
+    """v4.597 : EXPORT DE BOUGIES EN LECTURE SEULE (aucun ordre, aucune regle) pour rejouer les signaux avec l ordre exact des mouvements.
+    tickers : liste separee par des virgules (12 au plus) ; tf : 1m (3 jours au plus, limite Hyperliquid) / 5m / 15m / 1h / 4h / 1d ; days : 1 a 400. Bougies cloturees uniquement. 120 000 lignes au plus."""
+    import time as _t
+    if bot.info is None:
+        raise HTTPException(status_code=503, detail="Connexion Hyperliquid indisponible")
+    if tf not in _CANDLE_MS:
+        raise HTTPException(status_code=400, detail="tf : 1m, 5m, 15m, 1h, 4h ou 1d")
+    tk = [x.strip().upper() for x in (tickers or "").split(",") if x.strip()][:12]
+    if not tk:
+        raise HTTPException(status_code=400, detail="Aucun actif")
+    days = max(1, min(int(days), 400))
+    if tf == "1m":
+        days = min(days, 3)          # v4.631 : Hyperliquid ne garde qu'environ les 5 000 dernieres bougies d'une minute (≈ 3,4 jours)
+    step = _CANDLE_MS[tf]
+    now_ms = int(_t.time() * 1000)
+    end_all = (now_ms // step) * step                 # derniere bougie CLOTUREE : on exclut la bougie en cours
+    start_all = end_all - days * 86_400_000
+    rows, errors = [], {}
+    for t in tk:
+        cur = start_all
+        n0 = len(rows)
+        try:
+            while cur < end_all and len(rows) < 120_000:
+                chunk_end = min(end_all, cur + 4500 * step)
+                raw = bot.info.post("/info", {"type": "candleSnapshot", "req": {"coin": t, "interval": tf, "startTime": int(cur), "endTime": int(chunk_end)}})
+                if not isinstance(raw, list) or not raw:
+                    cur = chunk_end
+                    continue
+                for c in raw:
+                    if int(c["t"]) < end_all:
+                        rows.append([t, tf, int(c["t"]), c["o"], c["h"], c["l"], c["c"], c.get("v")])
+                cur = max(int(raw[-1]["t"]) + step, chunk_end if len(raw) < 4500 else int(raw[-1]["t"]) + step)
+                _t.sleep(0.15)
+        except Exception as e:
+            errors[t] = f"{type(e).__name__}: {e}"
+        if len(rows) == n0 and t not in errors:
+            errors[t] = "aucune bougie"
+    seen, out = set(), []
+    for r in rows:
+        k = (r[0], r[2])
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return {"tf": tf, "days": days, "n": len(out), "rows": out, "errors": errors}
+
+
+@app.get("/api/scalp/zz_events")
+def scalp_zz_events(email: str = Depends(require_user)):
+    """v4.597 : pivots ZigZag confirmes M15 / H1 + rendement apres confirmation (observation seule)."""
+    return {"events": bot.manual.scalp.zz_events(), "summary": bot.manual.scalp.zz_summary()}
+
+
+@app.get("/api/scalp/radar")
+def scalp_radar(email: str = Depends(require_user)):
+    """v4.650 : radar de grappe du Scalp (observation seule) : evenements + resume (ce que le bot a vu, pris ou non, et le rendement a 15 / 30 / 60 min)."""
+    ev = bot.manual.scalp.radar_events()
+    rows = [a for e in ev for a in e["a"]]
+    def agg(sel):
+        r60 = [a["r60"] for a in sel if a.get("r60") is not None]
+        return {"n": len(sel), "n60": len(r60), "moy60_pct": round(sum(r60) / len(r60), 3) if r60 else None, "gagnants60_pct": round(sum(1 for x in r60 if x > 0) / len(r60) * 100) if r60 else None}
+    return {"events": ev, "summary": {"grappes": len(ev), "tous": agg(rows), "pris": agg([a for a in rows if a.get("taken")]), "non_pris": agg([a for a in rows if not a.get("taken")])}}
+
+
+@app.get("/api/scalp/refus_events")
+def scalp_refus_events(email: str = Depends(require_user)):
+    """v4.590 : signaux refuses + test fantome + descripteurs de regime (observation seule)."""
+    return {"events": bot.manual.scalp.refus_events(), "summary": bot.manual.scalp.refus_summary()}
+
+
 @app.get("/api/scalp")
 def scalp_status(email: str = Depends(require_user)):
     out = bot.manual.scalp.snapshot()
     out["config"] = {k: cfg.get(k) for k in list(_SCALP_NUM) + ["SCALP_HOURS_UTC", "SCALP_ENABLED", "SCALP_MODE"]}
     out["live_available"] = bot.exchange is not None
+    return out
+
+
+@app.get("/api/scalp/confluence")
+def scalp_confluence_report(email: str = Depends(require_user)):
+    """v4.568 : test fantome + dernier backtest des principes."""
+    return bot.manual.scalp.conf_report()
+
+
+class ConfBtBody(BaseModel):
+    days: float = 14
+    n: int = 30
+
+
+@app.post("/api/scalp/confluence/backtest")
+def scalp_confluence_backtest(body: ConfBtBody, email: str = Depends(require_user)):
+    """v4.568 : lance le backtest des principes en tache de fond (jours 1-16, nombre d actifs)."""
+    return bot.manual.scalp.conf_backtest_start(max(1.0, min(float(body.days), 16.0)), max(1, min(int(body.n), 80)))
+
+
+@app.get("/api/scalp/nosig")
+def scalp_nosig(email: str = Depends(require_user)):
+    """v4.506 : etat de l alerte « aucun signal » (leger, interroge par la page sur tous les onglets)."""
+    return bot.manual.scalp.nosig_state()
+
+
+@app.get("/api/zone-orders")
+def zone_orders_state(email: str = Depends(require_user)):
+    """v4.517 : ordres sur zone : bilan paper / live et raison de chaque decision par actif."""
+    z = bot.manual.zones
+    now = time.time()
+    return {"on": bool(int(z.c("ZONEORD_ON"))), "live": bool(int(z.c("ZONEORD_LIVE"))), "summary": z.summary(),
+            "diag": {t: {"age_s": round(now - v[0]), "txt": v[1]} for t, v in list(z.diag.items())}}
+
+
+@app.get("/api/server/status")
+def server_status(email: str = Depends(require_user)):
+    """v4.515 : version en cours et etat du serveur (leger, interroge par la page toutes les 15 s)."""
+    now = time.time()
+    out = {"version": be.BOT_VERSION, "build": be.BOT_BUILD, "boot_count": BOOT_COUNT, "data_dir": _DATA_DIR, "data_dir_configured": bool(_DATA_DIR_CONFIGURED),
+           "started_at": _PROC_START, "uptime_s": round(now - _PROC_START), "server_utc": datetime.now(timezone.utc).strftime("%d/%m %H:%M:%S"),
+           "bot_running": bool(bot.running), "trading_enabled": bool(bot.trading_enabled)}
+    try:
+        lt = getattr(bot, "_last_ws_tick", None)
+        out["ws"] = {"connected": bot.info is not None, "healthy": bool(bot._is_ws_healthy()) if bot.info is not None else False,
+                     "last_tick_age_s": round(now - lt, 1) if lt else None, "stale_after_s": bot.cfg.get("WS_STALE_AFTER_SEC", 20)}
+        lc = getattr(bot, "_last_cycle_ts", None)
+        out["last_cycle_age_s"] = round(now - lc, 1) if lc else None
+        out["cycle_interval_s"] = bot.cfg.get("CYCLE_INTERVAL", 10)
+        try:
+            out["cycle_stats"] = bot.cycle_stats()      # v4.580
+        except Exception:
+            out["cycle_stats"] = None
+    except Exception as e:
+        out["ws_error"] = f"{type(e).__name__}: {e}"
+    try:
+        out["db_mb"] = round(os.path.getsize(db.DB_PATH) / 1048576, 1)
+    except Exception:
+        out["db_mb"] = None
+    try:
+        import shutil
+        out["disk_free_mb"] = round(shutil.disk_usage(_DATA_DIR if os.path.isdir(_DATA_DIR) else ".").free / 1048576)
+    except Exception:
+        out["disk_free_mb"] = None
+    try:
+        import resource
+        out["mem_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    except Exception:
+        out["mem_mb"] = None
+    try:      # v4.605 : diagnostics de cout (mesure seule)
+        out["egress"] = _egress_report(now - _PROC_START)
+        out["mem_report"] = _mem_report()
+        out["proc_stats"] = bot.proc_stats()
+    except Exception as e:
+        out["diag_error"] = f"{type(e).__name__}"
+    try:
+        s = bot.manual.scalp
+        out["scalp"] = {"enabled": bool(int(bot.cfg.get("SCALP_ENABLED", 0))), "mode": bot.cfg.get("SCALP_MODE", "paper"),
+                        "last_scan_age_s": round(now - s._last_tick, 1) if getattr(s, "_last_tick", 0) else None,
+                        "last_error": s.last_error, "macro": (s.macro.status() if getattr(s, "macro", None) else None),
+                        "open": s._open_count() if hasattr(s, "_open_count") else None}
+    except Exception as e:
+        out["scalp"] = {"error": f"{type(e).__name__}: {e}"}
     return out
 
 
@@ -2908,22 +3961,26 @@ def scalp_config(body: ScalpConfigBody, email: str = Depends(require_user)):
         if txt and not _sc.parse_hours(txt):
             raise HTTPException(400, "Tranches horaires invalides (exemple : 7-11,13-21, heures UTC).")
         _apply_and_persist("SCALP_HOURS_UTC", txt)
+    top_changed = False
     for k, v in (body.values or {}).items():
         if k not in _SCALP_NUM:
             raise HTTPException(400, f"Reglage inconnu : {k}")
         lo, hi, as_int = _SCALP_NUM[k]
         try:
-            x = float(v)
+            x = float(str(v).strip().replace(",", ".")) if isinstance(v, str) else float(v)      # v4.561 : virgule decimale acceptee
         except (TypeError, ValueError):
             raise HTTPException(400, f"{k} : nombre attendu.")
         if not lo <= x <= hi:
             raise HTTPException(400, f"{k} : entre {lo} et {hi}.")
+        if k == "SCALP_TOP_N" and int(round(x)) != int(float(bot.manual.scalp.cfg.get("SCALP_TOP_N", 0) or 0)):
+            top_changed = True
         _apply_and_persist(k, int(round(x)) if as_int else x)
     if body.reset_capital:
         _apply_and_persist("SCALP_COMPOUND_SINCE", time.time())
     bot.manual.scalp._rows_cache = (0, None, None)
     bot.manual.scalp._rec_cache = (0, None, None)
-    bot.manual.scalp._uni_ts = 0
+    if top_changed:      # v4.564 : le classement des actifs n est relu que si le nombre d actifs (SCALP_TOP_N) a change (limite de requetes 429)
+        bot.manual.scalp._uni_ts = 0
     return scalp_status(email)
 
 
@@ -3838,7 +4895,7 @@ def flow_status_ep(email: str = Depends(require_user)):
 
 
 @app.get("/api/research/flow/export.csv")
-def flow_export_ep(days: int = Query(7, ge=1, le=120), what: str = Query("bars", pattern="^(bars|alive)$"),
+def flow_export_ep(days: int = Query(7, ge=1, le=120), what: str = Query("bars", pattern="^(bars|alive|fp|book)$"),
                    email: str = Depends(require_user)):
     """Export CSV des tranches de flux (what=bars) ou des tranches ou l enregistreur etait actif (what=alive)."""
     import csv
@@ -3848,7 +4905,22 @@ def flow_export_ep(days: int = Query(7, ge=1, le=120), what: str = Query("bars",
     w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
     fr = lambda v, d=2: "" if v is None else (str(round(v, d)).replace(".", ",") if isinstance(v, float) else v)
     iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
-    if what == "alive":
+    if what == "book":      # v4.639 : carnet d ordres agrege par tranche de 5 min (BTC / ETH / PAXG)
+        w.writerow(["actif", "debut tranche (UTC)", "t0 (ms)", "echantillons", "desequilibre 0,10 %", "desequilibre 0,25 %", "desequilibre toute profondeur",
+                    "desequilibre 5 premiers niveaux", "profondeur couverte (%)", "liquidite acheteuse < 0,25 % ($)", "liquidite vendeuse < 0,25 % ($)",
+                    "part du plus gros mur", "distance du mur (%)", "murs disparus (non touches)", "murs atteints", "prix milieu"])
+        for r_ in db.book_rows(since):
+            w.writerow([r_[0], iso(r_[1]), r_[1]] + [("" if v is None else fr(v, 6)) for v in r_[2:]])
+    elif what == "fp":      # v4.635 : empreinte par niveau de prix (BTC / ETH / PAXG), une ligne par niveau et par tranche de 5 min
+        import json as _json
+        w.writerow(["actif", "debut tranche (UTC)", "t0 (ms)", "niveau", "prix du niveau", "achats ($)", "ventes ($)", "net (achats-ventes)"])
+        for tk_, t0_, bp_, base_, lv_ in db.flow_fp_rows(since):
+            try:
+                for kk, (bb, ss) in sorted(_json.loads(lv_).items(), key=lambda x: int(x[0])):
+                    w.writerow([tk_, iso(t0_), t0_, int(kk), fr(base_ * (1 + int(kk) * bp_ / 100.0), 6), bb, ss, bb - ss])
+            except Exception:
+                continue
+    elif what == "alive":
         w.writerow(["debut tranche (UTC)", "t0 (ms)"])
         with db._lock, db._connect() as conn:
             for r in conn.execute("SELECT t0 FROM flow_5m_alive WHERE t0 >= ? ORDER BY t0", (since,)).fetchall():
@@ -4421,10 +5493,10 @@ def supsw_export(days: int = Query(60, ge=1, le=120), email: str = Depends(requi
 
 
 # ───────────────── v4.365 — TENDANCE CONFIRMEE (paper) : suivi, statistiques, export ─────────────────
-_TRENDF_KEYS = ("TRENDF_ALLOW_SHORT", "TRENDF_RISK_PCT", "TRENDF_MAX_NOTIONAL_USD", "TRENDF_LEVERAGE", "TRENDF_MAX_TRADES", "TRENDF_STOP_ATR",
+_TRENDF_KEYS = ("TRENDF_ADVERSE_CAP_PCT", "TRENDF_STRUCT_EXIT_ON", "TRENDF_STRUCT_BARS", "TRENDF_ALLOW_SHORT", "TRENDF_RISK_PCT", "TRENDF_MAX_NOTIONAL_USD", "TRENDF_LEVERAGE", "TRENDF_MAX_TRADES", "TRENDF_STOP_ATR",
                 "TRENDF_MIN_STOP_PCT", "TRENDF_MAX_STOP_PCT", "TRENDF_ENTRY_MODE", "TRENDF_BREAK_BARS", "TRENDF_MIN_FLOW", "TRENDF_MAX_EXT_ATR",
                 "TRENDF_MAX_SPREAD_PCT", "TRENDF_MAX_HOLD_DAYS", "TRENDF_COOLDOWN_SEC", "TRENDF_EXIT_H4_REVERSE",
-                "TRENDF_SCALP_UNIVERSE", "TRENDF_IGNORE_RESERVE", "TRENDF_REQUIRE_H1", "TRENDF_EXIT_H1", "TRENDF_LOCK_ARM_PCT", "TRENDF_LOCK_GIVEBACK_PCT")
+                "TRENDF_SCALP_UNIVERSE", "TRENDF_IGNORE_RESERVE", "TRENDF_REQUIRE_H1", "TRENDF_EXIT_H1", "TRENDF_LOCK_ARM_PCT", "TRENDF_LOCK_GIVEBACK_PCT", "TRENDF_BE_ARM_PCT", "TRENDF_TRAIL_ARM_PCT", "TRENDF_TRAIL_TOL_PCT", "TRENDF_LOCK2_ARM_PCT", "TRENDF_LOCK2_FRAC", "TRENDF_FIXED_NOTIONAL_USD")
 
 
 def _trendf_est(e, fee):
@@ -4503,7 +5575,10 @@ def trend_status(email: str = Depends(require_user)):
                              "gain_pct": round(sgn * (px - pos["entry"]) / pos["entry"] * 100, 3), "peak_pct": round(tf.get("peak_pct", 0.0), 3),
                              "moved": bool(tf.get("moved")), "d1": tf.get("d1"), "h4": tf.get("h4"), "ctx": tf.get("ctx"),
                              "flow_entry": tf.get("flow_entry"), "ext_atr": tf.get("ext_atr"),
-                             "age_h": round((time.time() - tf.get("opened_ts", time.time())) / 3600, 1)})
+                             "age_h": round((time.time() - tf.get("opened_ts", time.time())) / 3600, 1),
+                             "managed_ago_s": (round(time.time() - tf["last_manage_ts"]) if tf.get("last_manage_ts") else None),      # v4.621
+                             "lock_stage": tf.get("lock_stage"), "best": tf.get("best"), "err": tf.get("err") or pos.get("manage_err"),
+                             "parallel_with": tf.get("parallel_with"), "etat": tf.get("etat"), "catchup": bool(tf.get("catchup_done")), "catchup_note": tf.get("catchup_note")})
     syms = bot._trendf_symbols()
     for sk, st in list(bot.states.items()):
         tk = be.ticker_from_slot_key(sk)
@@ -4551,7 +5626,8 @@ def trend_export(days: int = Query(60, ge=1, le=120), email: str = Depends(requi
     cols = ["asset", "side", "d1_trend", "h4_trend", "weekly_trend", "btc_trend", "funding_ann", "flow", "atr_pct", "ext_atr", "hour_utc", "price",
             "entry_ref", "sl", "risk_pct", "entry_mode", "decision", "trade_uid", "evaluated", "outcome", "hit_h", "mfe24", "mae24", "mfe72",
             "mae72", "fin24", "fin72", "exit_ts", "exit_price", "exit_reason", "pnl_pct", "hold_h", "peak_pct", "d1_trend_exit", "h4_trend_exit",
-            "post_eval", "fin1h", "fin4h", "fin24h", "after_mfe", "after_mae", "pente_atr", "pente_pct", "pente_r2", "lig_sup_dist_pct", "lig_sup_pente_pct", "lig_res_dist_pct", "lig_res_pente_pct", "canal_pct"]
+            "post_eval", "fin1h", "fin4h", "fin24h", "after_mfe", "after_mae", "pente_atr", "pente_pct", "pente_r2", "lig_sup_dist_pct", "lig_sup_pente_pct", "lig_res_dist_pct", "lig_res_pente_pct", "canal_pct",
+            "obs_n", "obs_h1_gain", "obs_h1_pic", "obs_m5_gain", "obs_m5_pic", "obs_flux_gain", "obs_flux_pic", "obs_h4_gain", "obs_h4_pic", "obs_etat_etendu_gain", "obs_etat_etendu_pic", "obs_etat_probable_gain", "obs_etat_probable_pic", "obs_etat_confirme_gain", "obs_etat_confirme_pic", "obs_etat_sortie", "mi_json", "obs_json"]
     w.writerow(["cloture du signal (UTC)"] + cols)
     for e in ev:
         row = [datetime.fromtimestamp(e["signal_t"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")]
