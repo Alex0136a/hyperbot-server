@@ -18,13 +18,14 @@ import os
 import sys
 import json
 import queue
+import re
 import threading
 import time
 from collections import deque
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
-from fastapi import FastAPI, HTTPException, Header, Query, Depends
+from fastapi import FastAPI, HTTPException, Header, Query, Depends, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel
@@ -1158,6 +1159,7 @@ ADVANCED_SETTINGS = {
     "ZONEORD_REC_TREND_H1":            {"label": "Ordres sur zone (fenêtre récente) : le sens autorisé suit la tendance H1 (1) au lieu de la tendance Daily (0) — le Daily reste affiché", "default": 1},
     "ZONEORD_REC_GRACE_H":             {"label": "Ordres sur zone (fenêtre récente) : grâce avant annulation « le niveau n'est plus dans la fenêtre » (heures depuis la création ; 0 = annuler tout de suite)", "default": 2.0},
     "ZONEORD_RECENT_ON":               {"label": "Ordres sur zone - lecture de la FENÊTRE RÉCENTE (1 : sommet / base des dernières heures en bougies 15 min) ou zones H4 / Daily (0)", "default": 1},
+    "ZONEORD_TREND_D1_STRUCT":         {"label": "Mode tendance - 1 = exige aussi un Daily favorable en STRUCTURE (sommets et creux dans le sens du trade, comme la fiche actif), 0 = critère de moyennes seul (avant v4.658)", "default": 1},
     "ZONEORD_TREND_ON":                {"label": "Ordres sur zone - MODE TENDANCE (H1, H4 et Daily alignées dans le sens du trade) : 1 = actif, 0 = désactivé (retour au stop et à l'objectif normaux)", "default": 1},
     "ZONEORD_TREND_SL_PCT":            {"label": "Mode tendance - stop minimal en % du prix (le stop du plan est conservé s'il est plus large)", "default": 2.0},
     "ZONEORD_TREND_TP_PCT":            {"label": "Mode tendance - objectif en % du prix (le trade continue ensuite avec le suiveur)", "default": 6.0},
@@ -1197,6 +1199,29 @@ ADVANCED_SETTINGS = {
     "ZONEORD_MAX_RR":                  {"label": "Ordres sur zone - objectif plafonné à N fois le stop (ensuite le suiveur laisse courir)", "default": 4.0},
     "ZONEORD_NOTIONAL_USD":            {"label": "Ordres sur zone - taille de l'ordre (notionnel, $)", "default": 60.0},
     "ZONEORD_LEVERAGE":                {"label": "Ordres sur zone - levier", "default": 3},
+    "WS_FAST_CTX_ON":                  {"label": "WebSocket - 1 = s'abonner aussi au canal fastAssetCtxs (remplaçant officiel de allMids, déprécié) pour les prix temps réel ; 0 = allMids seul (avant v4.663)", "default": 1},
+    "WS_SOFT_RESUB_ON":                {"label": "WebSocket - 1 = si seul le flux de prix est muet (les autres messages arrivent), se réabonner au flux de prix avant de refaire toute la connexion ; 0 = reconnexion complète directe (avant v4.661)", "default": 1},
+    "WS_SOFT_MAX_SEC":                 {"label": "WebSocket - silence du flux de prix (secondes) au-delà duquel on refait la connexion complète même si d'autres messages arrivent", "default": 30},
+    "TESTANA_ON":                      {"label": "Test Analyse Actifs (PAPER seulement : le vert de la fiche décide) - 1 = actif, 0 = désactivé", "default": 1},
+    "TESTANA_NOTIONAL_USD":            {"label": "Test Analyse Actifs - taille de l'ordre (notionnel, $)", "default": 60.0},
+    "TESTANA_LEVERAGE":                {"label": "Test Analyse Actifs - levier", "default": 3},
+    "TESTANA_MAX_OPEN":                {"label": "Test Analyse Actifs - nombre maximal de trades ouverts en même temps", "default": 4},
+    "TESTANA_COOLDOWN_H":              {"label": "Test Analyse Actifs - délai (heures) avant de rouvrir le même actif et le même sens", "default": 4.0},
+    "TESTANA_HOLD_TREND_H":            {"label": "Test Analyse Actifs - durée maximale du profil Tendance/Swing (heures)", "default": 72.0},
+    "TESTANA_HOLD_SCALP_H":            {"label": "Test Analyse Actifs - durée maximale du profil Scalp/Auto zone (heures)", "default": 6.0},
+    "CASSURE_ON": {"label": "Cassure de zone (PAPER seulement : cassure d'un niveau / rebond sur le niveau cassé) - 1 = actif, 0 = désactivé", "default": 1},
+    "CASSURE_NOTIONAL_USD": {"label": "Cassure de zone - taille de l'ordre (notionnel, $)", "default": 60.0},
+    "CASSURE_LEVERAGE": {"label": "Cassure de zone - levier", "default": 3},
+    "CASSURE_MAX_OPEN": {"label": "Cassure de zone - nombre maximal de trades ouverts en même temps", "default": 3},
+    "CASSURE_COOLDOWN_H": {"label": "Cassure de zone - délai (heures) avant de rouvrir le même actif et le même sens", "default": 4.0},
+    "CASSURE_HOLD_H": {"label": "Cassure de zone - durée maximale (heures)", "default": 24.0},
+    "CASSURE_ZONE_BARS": {"label": "Cassure de zone - nombre de bougies H1 cloturées qui forment l'accumulation", "default": 24},
+    "CASSURE_ZONE_MAX_PCT": {"label": "Cassure de zone - largeur maximale de l'accumulation (% du prix)", "default": 3.5},
+    "CASSURE_MARGE_PCT": {"label": "Cassure de zone - marge au-delà du niveau pour parler de cassure (% du prix)", "default": 0.15},
+    "CASSURE_MAX_EXT_ATR": {"label": "Cassure de zone - distance maximale au niveau pour entrer au marché (en ATR H1)", "default": 1.5},
+    "CASSURE_SL_ATR": {"label": "Cassure de zone - stop au-delà du niveau cassé (en ATR H1)", "default": 0.5},
+    "CASSURE_REBOND_ON": {"label": "Cassure de zone - rebond sur le niveau cassé : 1 = actif, 0 = désactivé", "default": 1},
+    "CASSURE_REBOND_PCT": {"label": "Cassure de zone - rebond minimal depuis le point le plus bas (haut) du repli (% du prix)", "default": 0.4},
     "ZONEORD_MAX_ORDERS":              {"label": "Ordres sur zone - nombre maximal d'ordres programmés en même temps", "default": 5},
     "ZONEORD_EXPIRY_H":                {"label": "Ordres sur zone - un ordre non déclenché est annulé après N heures", "default": 48},
     "ZONEORD_BREAK_ATR":               {"label": "Ordres sur zone - zone considérée cassée au-delà de N x ATR Daily (ordre annulé)", "default": 0.5},
@@ -1570,7 +1595,7 @@ def get_advanced_config(email: str = Depends(require_user)):
 # (periodes, cycles, compteurs, heures) sont desormais convertis en int et
 # bornes ; None n est accepte que pour les reglages "herite" (defaut None).
 _RSI_FLOAT_THRESHOLDS = {"RSI_OVERSOLD", "RSI_OVERBOUGHT", "RSI_EXTREME_LOW", "RSI_EXTREME_HIGH"}
-_ZERO_ALLOWED_INT_KEYS = {"TRENDF_STRUCT_EXIT_ON","SCALP_ENTRY_GATE_ON","SCALP_RADAR_ON","SELECTION_PENALTY_ON","ZONEORD_BTC_TRADE_BLOCK","SCALP_PENALTY_SCORE_PTS","ZONEORD_TREND_ON","ZONEORD_TREND_NO_PEAKLOCK","ZONEORD_REC_GRACE_H","ZONEORD_REC_TREND_H1","FUNDING_BE_ON","FUNDING_ASSET_BLOCK_ON","FUNDING_ASSET_BLOCK_HOURS","TRENDF_LIVE_ON","SUPSW_TRAIL_ON","SUPSW_REENTRY_ON","SUPSW_BTC_GATE_ON","SUPSW_RECENT_ON","SUPSW_RES_FILTER_ON","SUPSW_RIDE_ON","SUPSW_BTC_H4_MODE","SUPSW_MAX_TOUCHES","FUNDING_EXCLUDE_WEAK_COINS","FUNDING_STALE_ENABLED","FOREX_STALE_ENABLED","MANUAL_DEFAULT_SWING","FOREX_SCALP_STALE_ENABLED","FOREX_SCALP_EARLYFAIL_ENABLED","FXSWING_ENABLED","SUPSW_LEVER_SCALE","SUPSW_RESERVE_ASSETS","TRENDF_ENABLED","TRENDF_ALLOW_SHORT","TRENDF_PARALLEL","TRENDF_ENTRY_MODE","TRENDF_EXIT_H4_REVERSE","TRENDF_SCALP_UNIVERSE","TRENDF_IGNORE_RESERVE","TRENDF_REQUIRE_H1","TRENDF_EXIT_H1","TRENDF_COOLDOWN_SEC","SUPSW_ENABLED","SUPSW_EXIT_REQUIRE_H4_END","SUPSW_EXIT_LEVEL","FEES_IN_STATS","FOREX_SCALP_ENABLED", "FOREX_SCALP_REQUIRE_1M", "FOREX_SCALP_COOLDOWN_SEC","MTF_USE_H4_LOWER", "MTF_SIGNAL_MAX_AGE_SEC", "MTF_DOUBLE_PATTERN_ENABLED", "MTF_TREND_PATH_ENABLED", "MTF_REQUIRE_FLOW_CONFIRM", "MTF_REQUIRE_REAL_TARGET_ZONE", "MTF_REQUIRE_H1_STRUCTURE", "SPOT_ACCUM_TREND_MODE", "ACCUMULATION_TREND_MODE",
+_ZERO_ALLOWED_INT_KEYS = {"CASSURE_ON","CASSURE_REBOND_ON","WS_FAST_CTX_ON","WS_SOFT_RESUB_ON","TESTANA_ON","ZONEORD_TREND_D1_STRUCT","TRENDF_STRUCT_EXIT_ON","SCALP_ENTRY_GATE_ON","SCALP_RADAR_ON","SELECTION_PENALTY_ON","ZONEORD_BTC_TRADE_BLOCK","SCALP_PENALTY_SCORE_PTS","ZONEORD_TREND_ON","ZONEORD_TREND_NO_PEAKLOCK","ZONEORD_REC_GRACE_H","ZONEORD_REC_TREND_H1","FUNDING_BE_ON","FUNDING_ASSET_BLOCK_ON","FUNDING_ASSET_BLOCK_HOURS","TRENDF_LIVE_ON","SUPSW_TRAIL_ON","SUPSW_REENTRY_ON","SUPSW_BTC_GATE_ON","SUPSW_RECENT_ON","SUPSW_RES_FILTER_ON","SUPSW_RIDE_ON","SUPSW_BTC_H4_MODE","SUPSW_MAX_TOUCHES","FUNDING_EXCLUDE_WEAK_COINS","FUNDING_STALE_ENABLED","FOREX_STALE_ENABLED","MANUAL_DEFAULT_SWING","FOREX_SCALP_STALE_ENABLED","FOREX_SCALP_EARLYFAIL_ENABLED","FXSWING_ENABLED","SUPSW_LEVER_SCALE","SUPSW_RESERVE_ASSETS","TRENDF_ENABLED","TRENDF_ALLOW_SHORT","TRENDF_PARALLEL","TRENDF_ENTRY_MODE","TRENDF_EXIT_H4_REVERSE","TRENDF_SCALP_UNIVERSE","TRENDF_IGNORE_RESERVE","TRENDF_REQUIRE_H1","TRENDF_EXIT_H1","TRENDF_COOLDOWN_SEC","SUPSW_ENABLED","SUPSW_EXIT_REQUIRE_H4_END","SUPSW_EXIT_LEVEL","FEES_IN_STATS","FOREX_SCALP_ENABLED", "FOREX_SCALP_REQUIRE_1M", "FOREX_SCALP_COOLDOWN_SEC","MTF_USE_H4_LOWER", "MTF_SIGNAL_MAX_AGE_SEC", "MTF_DOUBLE_PATTERN_ENABLED", "MTF_TREND_PATH_ENABLED", "MTF_REQUIRE_FLOW_CONFIRM", "MTF_REQUIRE_REAL_TARGET_ZONE", "MTF_REQUIRE_H1_STRUCTURE", "SPOT_ACCUM_TREND_MODE", "ACCUMULATION_TREND_MODE",
                           "CRYPTO_OFFPEAK_HOUR_START_UTC", "CRYPTO_OFFPEAK_HOUR_END_UTC",
                           "CPI_BLACKOUT_BEFORE_MIN", "CPI_BLACKOUT_AFTER_MIN",
                           "ACCUMULATION_LOSS_COOLDOWN_SEC", "SPOT_ACCUM_LOSS_COOLDOWN_SEC", "FUNDING_LOSS_COOLDOWN_SEC",
@@ -1735,8 +1760,16 @@ def _coerce_advanced_value(key: str, value):
         return False, "entre 0,05 et 3 % du capital"
     if key == "TRENDF_FIXED_NOTIONAL_USD" and not (value == 0 or 10 <= value <= 600):
         return False, "0 (desactive) ou entre 10 et 600 $"
-    if key in ("ZONEORD_TREND_ON", "ZONEORD_TREND_NO_PEAKLOCK") and value not in (0, 1):
+    if key in ("ZONEORD_TREND_ON", "ZONEORD_TREND_NO_PEAKLOCK", "ZONEORD_TREND_D1_STRUCT", "TESTANA_ON", "WS_SOFT_RESUB_ON", "WS_FAST_CTX_ON", "CASSURE_ON", "CASSURE_REBOND_ON") and value not in (0, 1):
         return False, "1 (oui) ou 0 (non)"
+    if key == "CASSURE_ZONE_MAX_PCT" and not 0.5 <= value <= 10:
+        return False, "entre 0,5 et 10 %"
+    if key == "CASSURE_MARGE_PCT" and not 0 <= value <= 1:
+        return False, "entre 0 et 1 %"
+    if key == "CASSURE_REBOND_PCT" and not 0.1 <= value <= 3:
+        return False, "entre 0,1 et 3 %"
+    if key == "CASSURE_ZONE_BARS" and not 8 <= value <= 48:
+        return False, "entre 8 et 48 bougies"
     if key == "ZONEORD_TREND_SL_PCT" and not 0.3 <= value <= 10:
         return False, "entre 0,3 et 10 %"
     if key == "ZONEORD_TREND_TP_PCT" and not 1 <= value <= 30:
@@ -2789,6 +2822,7 @@ def _tests_registry():
     t640 = _loc_ts(2026, 12, 17, 22, 0)
     t641 = _loc_ts(2026, 12, 17, 22, 30)
     t644 = _loc_ts(2026, 12, 18, 9, 30)
+    t653 = _loc_ts(2026, 12, 19, 0, 30)
     t646 = _loc_ts(2026, 12, 18, 12, 0)
     return [
         {"id": "autozone_tendance", "nom": "Auto zone — mode tendance (verrou à +2 %, avant v4.628)", "version": "v4.620", "depuis": t620, "cible": 40, "source": "manual",
@@ -2851,6 +2885,30 @@ def _tests_registry():
          "hyp": "Un trade Auto zone alt qui évolue contre lui pendant qu'un trade BTC Auto zone de sens opposé est ouvert va plus souvent jusqu'au stop de −2 % ; le sortir tôt (ex. à −1 %) coûterait moins que le laisser courir.",
          "ref": "286 trades Auto zone : 7 trades alt ont croisé un BTC opposé (−0,75 $, 3 gagnants / 4 perdants, pire creux −1,6 %) contre +6,57 $ pour 235 autres. n trop petit ; sorties anticipées déjà testées ailleurs : neutres ou négatives. Aucune règle de sortie posée.",
          "juge": "≥ 20 cas : pour chaque trade, comparer le résultat final au résultat qu'aurait eu une sortie au 1er passage à −1 % (colonnes bx_*, bx_m1 = minutes à −1 %) ; n'envisager une règle que si la sortie bat le trade laissé courir dans les deux moitiés.", "extras": ["btc_cross."]},
+        {"id": "fiche_couleurs", "nom": "Fiche actif — taux de réussite réel par couleur (rouge / orange / vert) et par sens (hors Scalp)", "version": "v4.653", "depuis": t653, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool((h.get("fiche") or {}).get("c")) and not _is_scalp_row(h) and (_iso_ts(h.get("opened_at")) or 0) >= t653,
+         "groupe": lambda r: f"{r.get('sens')} · {r.get('fiche.c')}",
+         "hyp": "Les couleurs de la fiche (alignement des signaux) séparent les trades : plus de gagnants et un meilleur net en vert qu'en rouge, pour un même sens.",
+         "ref": "Aucune : la couleur n'avait jamais été mesurée sur des résultats. Les seuils (vert ≥ 7,5 sans blocage, rouge ≤ −3 ou blocage) sont des règles fixes, non étalonnées.",
+         "juge": "≥ 40 trades, avec au moins 10 par couleur et par sens avant toute conclusion, par vague ; comparer le net moyen et le taux de gagnants vert / orange / rouge (colonnes fiche_*). Le bot n'utilise PAS la couleur pour décider. Si le vert ne bat pas le rouge dans les deux moitiés, les règles de la fiche sont à revoir.", "extras": ["fiche."]},
+        {"id": "fiche_couleurs_scalp", "nom": "Fiche actif — taux de réussite réel par couleur et par sens, Scalp seul", "version": "v4.659", "depuis": t653, "cible": 40, "source": "manual",
+         "filtre": lambda h: bool((h.get("fiche") or {}).get("c")) and _is_scalp_row(h) and (_iso_ts(h.get("opened_at")) or 0) >= t653,
+         "groupe": lambda r: f"{r.get('sens')} · {r.get('fiche.c')}",
+         "hyp": "Pour le Scalp, l'alignement H4 / H1 / M15 (Daily en bonus) lu par la fiche sépare les trades : plus de gagnants et un meilleur net en vert qu'en rouge, pour un même sens.",
+         "ref": "Aucune : 2 scalps seulement au 20/12 (EIGEN long, fiche rouge pour les deux : H4 et Daily contre). Mesure seule : le bot n'utilise PAS la couleur pour décider.",
+         "juge": "≥ 40 scalps, avec au moins 10 par couleur et par sens, par vague ; comparer net moyen et taux de gagnants vert / orange / rouge (colonnes fiche_*). Le Scalp déclenche rarement : prévoir plusieurs semaines. Une règle « H4 + H1 + M15 alignés exigés » ne se décide qu'après.", "extras": ["fiche."]},
+        {"id": "cassure_zone", "nom": "Cassure de zone — cassure d'un niveau et rebond sur le niveau cassé (paper), Daily non contraire", "version": "v4.667", "depuis": _loc_ts(2026, 12, 22, 20, 0), "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("cassure")),
+         "groupe": lambda r: f"{r.get('sens')} · {r.get('cassure.type')}",
+         "hyp": "Quand le prix franchit le sommet (ou la base) d'une accumulation de 24 h, dans le sens non contraire du Daily, entrer au franchissement du niveau (ou au rebond sur ce niveau) puis protéger le gain donne un net positif. 22/12 : 5 longs déclenchés à la main sur la cassure de BTC, 5 gagnants, +2,75 $ (un seul événement).",
+         "ref": "Test sur 60 jours de bougies H1 (12 actifs, 2 clôtures hors zone) : cassures haussières −1,2 à −2,4 % par trade (20-26 % de gagnants), baissières +0,1 à +0,8 % (52-57 %) : dépend du régime (BTC −45 %). Exploratoire.",
+         "juge": "≥ 40 événements DISTINCTS (les entrées simultanées d'une même cassure comptent pour un seul), longs et shorts séparés, cassure et rebond séparés, par vague ; net moyen et taux de gagnants. Aucun autre mode n'est modifié par ce module.", "extras": ["cassure.", "fiche."]},
+        {"id": "test_analyse_actifs", "nom": "Test Analyse Actifs — le vert de la fiche décide (paper), par profil et par sens", "version": "v4.660", "depuis": _loc_ts(2026, 12, 20, 21, 0), "cible": 40, "source": "manual",
+         "filtre": lambda h: bool(h.get("test_ana")),
+         "groupe": lambda r: f"{r.get('sens')} · {r.get('test_ana.profil')}",
+         "hyp": "Quand la fiche d'un actif est VERTE pour un sens, un trade ouvert à ce moment (stop sur « Idée fausse », sortie si la fiche devient rouge) fait mieux que les modes existants dont la fiche n'était jamais verte (19-20/12 : 19 trades, 0 vert, 6 gagnants, −9,8 $).",
+         "ref": "Auto zone et Scalp du 19-20/12 : 0 vert sur 19 trades (14 orange, 5 rouge), 6 gagnants, −9,79 $. Le vert n'a jamais été mesuré sur des résultats.",
+         "juge": "≥ 40 trades, avec au moins 10 par profil et par sens, par vague ; net moyen et taux de gagnants par profil (Tendance/Swing, Scalp/Auto zone). Le vert est rare : prévoir plusieurs semaines. Aucun autre mode n'est modifié par ce module.", "extras": ["test_ana.", "fiche."]},
         {"id": "paxg_autozone", "nom": "PAXG (or) en Auto zone — évaluation de l'actif, en parallèle d'un trade Top-Down ou manuel", "version": "v4.641", "depuis": t641, "cible": 30, "source": "manual",
          "filtre": lambda h: str(h.get("ticker") or "").upper() == "PAXG" and bool(h.get("zone_order")) and (_iso_ts(h.get("opened_at")) or 0) >= t641,
          "hyp": "Les zones Auto zone fonctionnent aussi sur l'or (PAXG) : mêmes règles, sans filtre BTC (l'or ne suit pas BTC), un trade Auto zone par actif même si Top-Down ou un trade manuel est ouvert.",
@@ -2980,6 +3038,19 @@ def _test_summary(t):
            "gagnants_pct": round(wins / len(vals) * 100, 1) if vals else None, "par_sens": side,
            "total_lignes_csv": len(rows), "hypothese": t["hyp"], "reference": t["ref"], "jugement": t["juge"],
            "statut": "prêt à juger" if n >= t["cible"] else "en cours"}
+    if t.get("groupe"):      # v4.653 : resultats par groupe (ex. sens + couleur de la fiche)
+        gr = {}
+        for r in cnt:
+            try:
+                k = str(t["groupe"](r))
+            except Exception:
+                k = "?"
+            d = gr.setdefault(k, {"n": 0, "net": 0.0, "g": 0})
+            d["n"] += 1
+            if r.get("net") is not None:
+                d["net"] += float(r["net"])
+                d["g"] += 1 if float(r["net"]) > 0 else 0
+        out["par_groupe"] = {k: {"n": d["n"], "net": round(d["net"], 3), "gagnants_pct": round(d["g"] / d["n"] * 100, 1)} for k, d in sorted(gr.items())}
     if t.get("par_actif"):
         pa = {}
         for r in cnt:
@@ -3611,8 +3682,10 @@ def ichimoku_etat(tickers: str = "", email: str = Depends(require_user)):
 
 
 # ───────────────────── v4.651 — FICHE ACTIF (LECTURE SEULE) ─────────────────────
-_FICHE_TFS = (("15m", "m15", 220, "M15"), ("1h", "h1", 260, "H1"), ("4h", "h4", 260, "H4"), ("1d", "d1", 260, "Daily"))
+_FICHE_TFS = (("15m", "m15", 220, "M15"), ("1h", "h1", 260, "H1"), ("4h", "h4", 260, "H4"), ("1d", "d1", 120, "Daily"))   # v4.652 : rien au-dela du Daily, et 120 jours maximum d historique
 _FICHE_CACHE = {}
+_FICHE_CANDLES = {}                       # v4.653 : bougies deja recuperees (ticker, cadre) -> (heure, bougies) : un nouvel appel ne redemande que les cadres manquants / perimes
+_FICHE_CANDLES_TTL = {"m15": 75, "h1": 240, "h4": 900, "d1": 3600}
 
 
 def _fiche_rsi(cs, n=14):
@@ -3632,7 +3705,70 @@ def _fiche_rsi(cs, n=14):
     return round(100 - 100 / (1 + g / l), 1) if l > 0 else 100.0
 
 
-def _fiche_tf(cs, price, label):
+# v4.654 : PROFIL PAR ACTIF de la fiche. Valeurs par defaut pour tous les actifs ; une surcharge par actif n est ajoutee QUE lorsqu une fiche reelle en montre le besoin,
+# avec sa raison dans _FICHE_HISTORIQUE (et une verification dans le banc de controle). Aucune valeur inventee.
+_FICHE_PROFIL_DEFAUT = {
+    "m15_atr_min_pct": 0.05,      # ATR M15 (en % du prix) sous lequel le M15 est « neutre » (bruit)
+    "zone_max_width_atr": 2.0,    # largeur maximale d une zone support / resistance, en ATR
+    "nuage_demi_pct": 0.3,        # prix a moins de ce % du bord du nuage : demi-poids
+    "rsi_haut": 70.0, "rsi_bas": 30.0,      # RSI etire (achat tardif / vente tardive)
+    "place_min_atr": 1.0,         # place (en ATR H1) en dessous de laquelle « peu de place »
+    "invalid_min_atr": 1.0,       # distance minimale (en ATR H1) entre le prix et l'« Idée fausse » (evite un niveau colle au prix en range)
+}
+_FICHE_PROFILS = {
+    # Aucune surcharge a ce jour : les valeurs par defaut ont suffi pour BTC, PAXG (M15 neutre sous 0,05 % d ATR) et SOL.
+    # Format : "SOL": {"rsi_haut": 75.0}  (n ajouter qu avec la raison dans _FICHE_HISTORIQUE)
+}
+
+
+def _fiche_profil(ticker):
+    t = str(ticker or "").upper().split(":")[-1]
+    p = dict(_FICHE_PROFIL_DEFAUT)
+    sp = _FICHE_PROFILS.get(t) or {}
+    p.update(sp)
+    p["_specifique"] = sorted(k for k, v in sp.items() if v != _FICHE_PROFIL_DEFAUT.get(k)) if sp else []
+    p["_actif"] = t
+    return p
+
+
+# v4.654 : HISTORIQUE des corrections de la fiche, par actif (l actif dont la fiche a revele le defaut ; « tous » = regle generale).
+_FICHE_HISTORIQUE = [
+    {"date": "22/12 17:38", "actif": "BTC", "version": "4.665", "probleme": "H1 et M15 lus « neutre » (verdict « Pas de tendance nette ») alors que le prix venait de casser le dernier sommet de +3 à 4 % (capture : 45 300 → 47 700), au-dessus des nuages, RSI 69 / 87 : la structure ne lit que les pivots CONFIRMÉS (recul de 2 ATR), donc le sommet franchi restait « plus bas ».",
+     "correction": "Cassure de structure : si le segment en cours a dépassé le dernier sommet (creux) confirmé et que le prix reste à plus de 1 ATR au-delà, la structure neutre est lue haussière (baissière) ; une structure opposée devient neutre. Mention « cassure » dans la carte et colonne `cassure_structure` du CSV. Le ZigZag lu par le bot (hs / ls) est inchangé."},
+    {"date": "22/12 11:50", "actif": "BTC", "version": "4.664", "probleme": "Long et Short portaient la même étiquette (« signaux partagés : penche défavorable ») alors que leurs scores différaient (−2 contre −1) : l'écart était invisible.",
+     "correction": "Ligne « Léger avantage short (−1,0 contre −2,0) » quand les deux sens ont la même couleur (« Équilibré » si l'écart est < 1 point, « avantage net » à partir de 3 points). Affichage seul : aucune couleur ni score modifié ; ligne `avantage` dans le CSV."},
+    {"date": "18/12 22:49", "actif": "BTC", "version": "4.652", "probleme": "Tendance EMA50 / EMA200 trop lente : Long « fortement déconseillé » juste après un rebond de +5,7 %, « aucun trade avant : Daily haussier » irréaliste.",
+     "correction": "Tendance lue sur la structure du prix (sommets / creux ZigZag), fond EMA gardé à titre d'information ; Daily limité à 120 bougies, rien au-delà du Daily ; « Aucun trade avant » réécrit."},
+    {"date": "19/12 03:08", "actif": "BTC", "version": "4.652", "probleme": "Support et résistance H1 = même zone (1 contact) avec le prix dedans ; entrée proposée dans les deux sens.",
+     "correction": "Support = zone sous le prix, résistance = zone au-dessus ; prix dans une zone = « attendre une sortie de zone » ; bords de zone utilisés comme obstacle, cassure et invalidation."},
+    {"date": "19/12 03:08", "actif": "BTC", "version": "4.652", "probleme": "Zone H1 de 17 contacts sur 4,6 % de large, inutilisable comme entrée.",
+     "correction": "Zones limitées à 2 ATR de large ; zones à 1 contact écartées des entrées ; entrées triées de la plus proche à la plus lointaine."},
+    {"date": "19/12 03:16", "actif": "BTC", "version": "4.652", "probleme": "« Idée fausse » placée sur le niveau d'entrée lui-même.", "correction": "Invalidation placée au-delà de la zone d'entrée."},
+    {"date": "19/12 03:25", "actif": "PAXG", "version": "4.652", "probleme": "M15 « haussier » sur des bougies de 1,3 $ (ATR 0,035 %) : verdict « tendances contraires » dû à du bruit ; invalidation appuyée sur une zone à 1 contact.",
+     "correction": "M15 neutre quand son ATR est sous le seuil du profil (0,05 %) ; invalidation : zones à 2 contacts minimum."},
+    {"date": "19/12 03:33", "actif": "PAXG", "version": "4.652", "probleme": "Verdict « Pas de tendance nette » alors que H4 et H1 étaient baissiers.", "correction": "Verdict « Baisse sur H1 + H4 (autres cadres neutres) »."},
+    {"date": "19/12 03:42", "actif": "SOL", "version": "4.652", "probleme": "H1 sans résistance : un mur H4 à 0,9 ATR n'était pas vu ; support H4 et H1 listés deux fois.",
+     "correction": "« Peu de place » = obstacle le plus proche parmi H1, H4 et Daily ; un même niveau vu sur deux cadres n'apparaît qu'une fois."},
+    {"date": "19/12 03:49", "actif": "SOL", "version": "4.653", "probleme": "Daily, H1 et M15 manquants (limite de débit probable) mais couleurs affichées sur le seul H4.",
+     "correction": "3 essais par cadre, bougies gardées par cadre (M15 75 s, H1 4 min, H4 15 min, Daily 1 h), « données incomplètes » sans couleur, rien d'enregistré dans les trades."},
+    {"date": "19/12 04:01", "actif": "BTC", "version": "4.653", "probleme": "« Idée fausse sous 46 780 » alors que l'entrée était 45 652–46 535.", "correction": "Invalidation au-delà de la zone d'entrée la plus lointaine."},
+    {"date": "19/12 04:07", "actif": "SOL", "version": "4.653", "probleme": "« Idée fausse au-dessus de 69,088 » pour un short à 60,3 (15 % du prix).", "correction": "Invalidation au-delà de la zone d'entrée la plus proche, étendue aux zones qui la chevauchent."},
+    {"date": "19/12 04:26", "actif": "BTC", "version": "4.654", "probleme": "Prix « dans une zone clé » alors que la zone n'avait qu'un contact (46 780–46 940) : entrées proposées sur ses bords et « 0,0 ATR de place ».",
+     "correction": "Une zone à 1 contact n'est plus une zone clé du prix (ni dans la fiche, ni dans la conclusion) ; accord « 1 contact »."},
+    {"date": "19/12 04:30", "actif": "BTC", "version": "4.654", "probleme": "Une zone H1 à 1 contact écartée des entrées servait encore à « peu de place » et au niveau de cassure (règle non uniforme).",
+     "correction": "Un obstacle (support / résistance) doit avoir au moins 2 contacts, sur tous les cadres de temps, pour « peu de place », la cassure et l'invalidation. Effet mesuré sur les 14 fiches du banc : aucune couleur ni score modifié."},
+    {"date": "19/12 20:46", "actif": "BTC", "version": "4.654", "probleme": "Marché en range : « Idée fausse » à 0,5 % du prix (0,8 ATR H1), niveau touché par le simple bruit.",
+     "correction": "Distance minimale entre le prix et l'invalidation : 1 ATR H1 (réglage du profil `invalid_min_atr`). Aucune couleur ni score modifié."},
+    {"date": "19/12 21:50", "actif": "PAXG", "version": "4.656", "probleme": "H1 en compression (ATR H1 0,051 %) : « Idée fausse » à 0,06 % du prix et « place » gonflée (5,9 ATR) : mesures en ATR H1 devenues trop petites.",
+     "correction": "ATR de référence = max(ATR H1, moitié de l'ATR H4) pour la « place » et la distance minimale d'invalidation. Ne change que les fiches où l'H1 est calme (BTC en range, PAXG)."},
+    {"date": "19/12 22:07", "actif": "PAXG", "version": "4.656", "probleme": "La fiche ne détectait pas que le marché Forex / Or était fermé (samedi soir) : ATR H1 0,05 %, 52 transactions en 10 min, structure et zones issues d'un carnet fin, présentés comme une lecture normale.",
+     "correction": "Bandeau « Marché FERMÉ » dans la fiche et ligne `marche_ferme` dans le CSV (même règle que le bot : is_forex_open). Affichage seul : aucune couleur ni score modifié ; l'état est aussi enregistré à l'ouverture d'un trade pour mesurer ces trades à part."},
+    {"date": "19/12 04:20", "actif": "tous", "version": "4.654", "probleme": "Chaque correction faisait apparaître un nouveau défaut sur un autre actif (testée sur la seule dernière fiche).",
+     "correction": "Banc de contrôle rejouant toutes les fiches reçues, par actif (12 fiches BTC / PAXG / SOL) avant chaque correction ; profil par actif (valeurs par défaut + surcharges documentées) ; cet historique."},
+]
+
+
+def _fiche_tf(cs, price, label, prof=None):
     """Lecture d un cadre de temps a partir de bougies CLOTUREES (aucune donnee future)."""
     import mtf_analysis as _mtf
     out = {"label": label, "bougies": len(cs)}
@@ -3645,22 +3781,59 @@ def _fiche_tf(cs, price, label):
     if tr == "inconnue":                       # actif recent : pas assez de bougies pour l EMA200
         tr, ef, es = _mtf.trend(cs, 20, 50)
         base = "EMA20 / EMA50"
-    out["tendance"] = tr
+    out["tendance_fond"] = tr                  # v4.652 : lecture lente (EMA), gardee a titre d information seulement
     out["tendance_base"] = base if tr != "inconnue" else None
+    # v4.652 : la TENDANCE est lue sur la STRUCTURE du prix (sommets / creux confirmes), pas sur des moyennes lentes
+    try:
+        zz = _mtf.zigzag_features(cs[-150:], price)
+    except Exception:
+        zz = None
+    st = "inconnue"
+    if zz:
+        hs, ls = zz.get("hs"), zz.get("ls")
+        if hs == "hh" and ls == "hl":
+            st = "haussiere"
+        elif hs == "lh" and ls == "ll":
+            st = "baissiere"
+        else:
+            st = "neutre"
+        out["structure"] = {"sommets": {"hh": "plus hauts", "lh": "plus bas"}.get(hs), "creux": {"hl": "plus hauts", "ll": "plus bas"}.get(ls),
+                            "segment": "haussier" if zz.get("leg") == 1 else "baissier", "dernier_pivot": zz.get("pp"), "dernier_pivot_type": "sommet" if zz.get("last") == "H" else "creux"}
+    # v4.665 : cassure de structure en cours (fiche seulement) : structure neutre + sommet confirme depasse -> haussiere ; structure opposee + niveau depasse -> neutre (symetrique)
+    bos = (zz or {}).get("bos") or 0
+    if zz and bos and st in ("neutre", "haussiere", "baissiere"):
+        st_av = st
+        if bos == 1 and st != "haussiere":
+            st = "haussiere" if st == "neutre" else "neutre"
+        elif bos == -1 and st != "baissiere":
+            st = "baissiere" if st == "neutre" else "neutre"
+        if st != st_av:
+            out["structure"]["cassure"] = {"sens": "haussière" if bos == 1 else "baissière", "niveau": zz.get("bos_niveau"), "avant": st_av}
+    out["tendance"] = st if st != "inconnue" else tr
     out["ema_rapide"], out["ema_lente"] = (round(ef, 6) if ef else None), (round(es, 6) if es else None)
     a = _mtf.atr(cs[-60:]) or 0
     out["atr_pct"] = round(a / price * 100, 3) if price and a else None
     out["rsi"] = _fiche_rsi(cs)
+    prof = prof or _FICHE_PROFIL_DEFAUT
+    if label == "M15" and out["atr_pct"] is not None and out["atr_pct"] < prof["m15_atr_min_pct"] and out["tendance"] != "inconnue":
+        out["tendance"] = "neutre"          # v4.652 : ATR M15 < 0,05 % : bougies trop petites, la structure n est que du bruit
+        out["bruit"] = True
     try:
-        zones = _mtf.find_zones(cs, pivot=2, lookback=120, merge_atr=0.6)
-        sup, res = _mtf.nearest_zones(zones, price)
+        zones = _mtf.find_zones(cs, pivot=2, lookback=120, merge_atr=0.6, max_width_atr=prof["zone_max_width_atr"])   # v4.652 : zone limitee a 2 ATR de large (pas de « zone unique » de 17 contacts sur 4,6 %)
+        sups = [z for z in zones if z["high"] <= price]
+        ress = [z for z in zones if z["low"] >= price]
+        sup = max(sups, key=lambda z: z["high"]) if sups else None
+        res = min(ress, key=lambda z: z["low"]) if ress else None
+        dedans = next((z for z in zones if z["low"] < price < z["high"] and z["touches"] >= 2), None)      # v4.654 : une zone a 1 contact n est pas une zone cle
         def zj(z, sens):
             if not z:
                 return None
             edge = z["high"] if sens == "sup" else z["low"]
             return {"bas": round(z["low"], 6), "haut": round(z["high"], 6), "contacts": z["touches"], "dist_pct": round((edge / price - 1) * 100, 2)}
         out["support"], out["resistance"] = zj(sup, "sup"), zj(res, "res")
-        out["dans_zone"] = bool(sup and res and sup is res) or bool(sup and sup["low"] <= price <= sup["high"]) or bool(res and res["low"] <= price <= res["high"])
+        out["dans_zone"] = bool(dedans)
+        out["zone_prix"] = ({"bas": round(dedans["low"], 6), "haut": round(dedans["high"], 6), "contacts": dedans["touches"],
+                             "dist_haut_pct": round((dedans["high"] / price - 1) * 100, 2), "dist_bas_pct": round((dedans["low"] / price - 1) * 100, 2)} if dedans else None)
     except Exception:
         out["support"] = out["resistance"] = None
     try:
@@ -3680,6 +3853,334 @@ def _fiche_tf(cs, price, label):
     except Exception:
         pass
     return out
+
+
+def _fiche_atr_eff(tfs):
+    """v4.656 : ATR de reference pour « place » et distance d invalidation = max(ATR H1, moitie de l ATR H4).
+    Quand l H1 se comprime (bougies minuscules), son ATR devient trop petit : un stop a 0,05 % serait balaye par le bruit."""
+    a1 = (tfs.get("h1") or {}).get("atr_pct")
+    a4 = (tfs.get("h4") or {}).get("atr_pct")
+    if a1 and a4:
+        return max(a1, a4 / 2)
+    return a1
+
+
+def _fiche_conclusion(tfs, side, prof=None, prix=None):
+    """v4.652 : conclusion PAR SENS (long / short) a partir de l alignement des signaux. Regles FIXES et lisibles ; ce n est PAS une probabilite mesuree
+    (aucun etalonnage sur des resultats reels n a ete fait) : « vert » = signaux alignes, rien de plus."""
+    prof = prof or _FICHE_PROFIL_DEFAUT
+    sg = 1 if side == "long" else -1
+    nom = "long" if sg == 1 else "short"
+    contre = "baissier" if sg == 1 else "haussier"
+    pour = "haussier" if sg == 1 else "baissier"
+    pts, raisons, veto, plafond = 0.0, [], [], []      # plafond : situations qui empechent le « vert » (au mieux orange)
+    W = {"d1": ("Daily", 2.0), "h4": ("H4", 2.0), "h1": ("H1", 2.0), "m15": ("M15", 1.0)}
+    contre_tf, pour_tf = [], []
+    for k, (lab, w) in W.items():
+        t = (tfs.get(k) or {}).get("tendance")
+        v = 1 if t == "haussiere" else (-1 if t == "baissiere" else 0)
+        if v == 0:
+            continue
+        if v == sg:
+            pts += w
+            pour_tf.append(lab)
+        else:
+            pts -= w
+            contre_tf.append(lab)
+    if contre_tf:
+        raisons.append(f"{' + '.join(contre_tf)} {contre} : à contre-courant d'un {nom}")
+    if pour_tf:
+        raisons.append(f"{' + '.join(pour_tf)} {pour} : dans le sens du {nom}")
+    if "Daily" in contre_tf and "H4" in contre_tf:
+        veto.append("Daily ET H4 contre le sens")
+    if "H4" in contre_tf and "H1" in contre_tf:
+        veto.append("H4 ET H1 contre le sens")
+    NW = {"d1": 1.0, "h4": 1.0, "h1": 1.0, "m15": 0.5}
+    dans = []
+    for k, w in NW.items():
+        n = (tfs.get(k) or {}).get("nuage") or {}
+        p = n.get("pos")
+        if p is None:
+            continue
+        dd = abs(n.get("dist_pct") or 0)
+        wn = w * (0.5 if 0 < dd < prof["nuage_demi_pct"] else 1.0)        # v4.652 : prix a moins de 0,3 % du bord du nuage = demi-poids (pas un oui / non)
+        if p == 0:
+            dans.append(W[k][0])
+        elif p == sg:
+            pts += wn
+        else:
+            pts -= wn
+    if dans:
+        raisons.append(f"Prix DANS le nuage ({', '.join(dans)}) : situation indécise")
+    ok_n = [W[k][0] for k in ("d1", "h4", "h1") if ((tfs.get(k) or {}).get("nuage") or {}).get("pos") == sg]
+    ko_n = [W[k][0] for k in ("d1", "h4", "h1") if ((tfs.get(k) or {}).get("nuage") or {}).get("pos") == -sg]
+    if ok_n:
+        raisons.append(f"Prix {'au-dessus du' if sg == 1 else 'sous le'} nuage ({', '.join(ok_n)}) : favorable")
+    if ko_n:
+        raisons.append(f"Prix {'sous le' if sg == 1 else 'au-dessus du'} nuage ({', '.join(ko_n)}) : défavorable")
+    for k in ("h1", "h4"):
+        n = (tfs.get(k) or {}).get("nuage") or {}
+        tk = n.get("tenkan_vs_kijun_pct")
+        if tk:
+            pts += 0.5 if (tk > 0) == (sg == 1) else -0.5
+    h1 = tfs.get("h1") or {}
+    atr = _fiche_atr_eff(tfs)
+    cand = []                      # v4.652 : obstacle le plus proche parmi H1 / H4 / Daily (H1 seul laissait passer un mur H4 a 0,9 ATR)
+    for k in ("h1", "h4", "d1"):
+        zk = (tfs.get(k) or {}).get("resistance" if sg == 1 else "support")
+        if zk and zk["contacts"] >= 2:      # v4.654 : meme regle pour tous les cadres : un obstacle doit avoir au moins 2 contacts
+            cand.append(dict(zk, tf=W[k][0]))
+    opp = min(cand, key=lambda z: abs(z["dist_pct"])) if cand else None
+    zpx = h1.get("zone_prix") if ((h1.get("zone_prix") or {}).get("contacts") or 0) >= 2 else None
+    if zpx:                       # prix DANS une zone : son bord (haut pour un long, bas pour un short) est l obstacle le plus proche
+        dz = zpx["dist_haut_pct"] if sg == 1 else zpx["dist_bas_pct"]
+        if dz is not None and (sg == 1) == (dz >= 0) and (not opp or abs(dz) < abs(opp["dist_pct"])):
+            opp = {"dist_pct": dz, "bord_zone": True}
+    if opp and atr:
+        room = abs(opp["dist_pct"]) / atr
+        if room < prof["place_min_atr"]:
+            plafond.append("peu de place")
+            pts -= 1.5
+            raisons.append(f"{('Haut de la zone H1' if sg == 1 else 'Bas de la zone H1') if opp.get('bord_zone') else (('Résistance ' if sg == 1 else 'Support ') + opp.get('tf', 'H1'))} très proche ({abs(opp['dist_pct'])} % = {room:.1f} ATR) : peu de place")
+        elif room < 2:
+            pts -= 0.5
+            raisons.append(f"{'Résistance' if sg == 1 else 'Support'} {opp.get('tf', 'H1')} à {abs(opp['dist_pct'])} % ({room:.1f} ATR)")
+        elif room >= 3:
+            pts += 0.5
+            raisons.append(f"De la place avant {'la résistance' if sg == 1 else 'le support'} {opp.get('tf', 'H1')} ({abs(opp['dist_pct'])} % = {room:.1f} ATR)")
+    rsi = h1.get("rsi")
+    if rsi is not None:
+        if sg == 1 and rsi > prof["rsi_haut"]:
+            plafond.append("RSI")
+            pts -= 1.0
+            raisons.append(f"RSI H1 {rsi} : suracheté, achat tardif")
+        elif sg == -1 and rsi < prof["rsi_bas"]:
+            plafond.append("RSI")
+            pts -= 1.0
+            raisons.append(f"RSI H1 {rsi} : survendu, vente tardive")
+    for k in ("h4", "d1"):
+        rk = (tfs.get(k) or {}).get("rsi")
+        if rk is not None and ((sg == 1 and rk > prof["rsi_haut"]) or (sg == -1 and rk < prof["rsi_bas"])):
+            plafond.append("RSI")
+            pts -= 0.5
+            raisons.append(f"RSI {W[k][0]} {rk} : {'suracheté' if sg == 1 else 'survendu'}, entrée tardive")
+    zp = (tfs.get("h1") or {}).get("zone_prix")
+    zp = zp if (zp or {}).get("contacts", 0) >= 2 else None
+    if zp:
+        plafond.append("zone")
+        raisons.append(f"Prix DANS une zone clé H1 ({zp['bas']}–{zp['haut']}, {zp['contacts']} contact{'s' if zp['contacts'] > 1 else ''}) : attendre une sortie de zone")
+    n_h1, n_h4 = (tfs.get("h1") or {}).get("nuage") or {}, (tfs.get("h4") or {}).get("nuage") or {}
+    if n_h1.get("pos") == 0 and n_h4.get("pos") == 0:
+        veto.append("prix dans le nuage H1 ET H4")
+    if veto:
+        raisons.insert(0, "Blocage : " + " ; ".join(veto))
+    if pts <= -3.0 or any(v.startswith("Daily ET H4") or v.startswith("H4 ET H1") for v in veto):
+        col, lib = "rouge", f"FORTEMENT DÉCONSEILLÉ : à contre-courant des signaux ({nom})"
+    elif pts >= 7.5 and not veto and not plafond:
+        col, lib = "vert", f"FAVORABLE : signaux alignés ({nom})"
+    else:
+        # v4.655 : « risqué » ne voulait rien dire (tout trade est risque) et « 50/50 » annoncait une probabilite jamais mesuree : on decrit l etat des signaux
+        _nuance = "penche défavorable" if pts < 2 else ("penche favorable" if pts >= 5 else "sans avantage net")
+        col, lib = "orange", f"SIGNAUX PARTAGÉS : {_nuance} ({nom})"
+    entrees, avant = _fiche_entrees(tfs, sg, col, contre_tf, plafond, prof, prix)
+    return {"couleur": col, "libelle": lib, "score": round(pts, 1), "max": 12.5, "raisons": raisons[:6], "entrees": entrees, "aucun_trade_avant": avant}
+
+
+def _fiche_entrees(tfs, sg, col, contre_tf, plafond, prof=None, prix=None):
+    """v4.652 : points d entree possibles (« Entrée à ») et situation attendue (« Aucun trade avant »). Niveaux = zones support / resistance
+    des cadres de temps (aucune donnee future). Indication de lecture, pas une consigne."""
+    nom = "long" if sg == 1 else "short"
+    ent, avant = [], []
+    seen, seen_r, entry_zs = set(), [], []
+    def zone(k):
+        return (tfs.get(k) or {}).get("support" if sg == 1 else "resistance")
+    def zopp(k):
+        zz_ = (tfs.get(k) or {}).get("resistance" if sg == 1 else "support")
+        return zz_ if zz_ and zz_["contacts"] >= 2 else None
+    lab = {"m15": "M15", "h1": "H1", "h4": "H4", "d1": "Daily"}
+    # 1) entree sur retest : bord de la zone ccote prix (haut du support pour un long, bas de la resistance pour un short)
+    zp = (tfs.get("h1") or {}).get("zone_prix")
+    zp = zp if (zp or {}).get("contacts", 0) >= 2 else None
+    if zp:
+        bord = zp["bas"] if sg == 1 else zp["haut"]
+        ent.append(f"Entrée à {bord} : {'bas' if sg == 1 else 'haut'} de la zone H1 où se trouve le prix ({zp['bas']}–{zp['haut']}, {zp['contacts']} contact{'s' if zp['contacts'] > 1 else ''}), sur rebond / rejet confirmé")
+    zl = sorted([(abs((zone(k) or {}).get("dist_pct", 1e9)), k) for k in ("h1", "h4", "m15", "d1") if zone(k) and zone(k)["contacts"] >= 2])
+    for _, k in zl:
+        z = zone(k)
+        key = (z["bas"], z["haut"])
+        if key in seen:
+            continue
+        dup = None
+        for (b0, h0, i0) in list(seen_r):
+            ov = min(h0, z["haut"]) - max(b0, z["bas"])
+            if ov > 0.5 * min(h0 - b0, z["haut"] - z["bas"]):
+                dup = i0
+                break
+        if dup is not None:                 # meme niveau vu sur deux cadres de temps : une seule ligne, les deux cadres cites
+            ent[dup] = ent[dup].replace(" : " + ("support " if sg == 1 else "résistance "), " : " + ("support " if sg == 1 else "résistance "), 1).replace(" (", f" + {lab[k]} (", 1) if f"+ {lab[k]}" not in ent[dup] else ent[dup]
+            continue
+        seen.add(key)
+        entry_zs.append(z)
+        seen_r.append((z["bas"], z["haut"], len(ent)))
+        ent.append(f"Entrée à {z['bas']}–{z['haut']} : {'support' if sg == 1 else 'résistance'} {lab[k]} ({z['contacts']} contact{'s' if z['contacts'] > 1 else ''}, {z['dist_pct']} % du prix), sur rebond / rejet confirmé")
+        if len(ent) >= 3:
+            break
+    # 2) entree sur cassure : sortie de la zone adverse H1
+    zo = zopp("h1") or zopp("h4")
+    kk = "H1" if zopp("h1") else "H4"
+    if zp:                                  # prix dans une zone : la cassure est celle du bord de la zone
+        niv = zp["haut"] if sg == 1 else zp["bas"]
+        ent.append(f"Entrée sur cassure : clôture H1 {'au-dessus de' if sg == 1 else 'sous'} {niv} ({'haut' if sg == 1 else 'bas'} de la zone H1)")
+    elif zo:
+        niv = zo["haut"] if sg == 1 else zo["bas"]
+        ent.append(f"Entrée sur cassure : clôture {kk} {'au-dessus de' if sg == 1 else 'sous'} {niv} ({'résistance' if sg == 1 else 'support'} {kk})")
+    # invalidation : sous le support H1 (long) / au-dessus de la resistance H1 (short)
+    if zp:     # invalidation AU-DELA de l entree (bord de zone) : prochaine zone derriere lui, sinon 0,5 ATR H1
+        cands = [z for z in (zone("h1"), zone("h4"), zone("d1")) if z and z["contacts"] >= 2]
+        if sg == 1:
+            low = [z["bas"] for z in cands if z["bas"] < zp["bas"]]
+            niv = max(low) if low else None
+        else:
+            hi = [z["haut"] for z in cands if z["haut"] > zp["haut"]]
+            niv = min(hi) if hi else None
+        if niv is None:
+            a_ = (tfs.get("h1") or {}).get("atr_pct") or 0.5
+            niv = round(zp["bas"] * (1 - a_ * 0.5 / 100), 2) if sg == 1 else round(zp["haut"] * (1 + a_ * 0.5 / 100), 2)
+        ent.append(f"Idée fausse si clôture H1 {'sous' if sg == 1 else 'au-dessus de'} {niv} (au-delà de l'entrée et du bord de zone)")
+    elif entry_zs:     # invalidation au-dela de la zone d entree la PLUS PROCHE (premiere listee), etendue aux zones qui la chevauchent (meme niveau vu sur un autre cadre)
+        z0 = entry_zs[0]
+        ext = z0["bas"] if sg == 1 else z0["haut"]
+        for zc in (zone("h1"), zone("h4"), zone("d1")):
+            if zc and zc["contacts"] >= 2:
+                ov = min(z0["haut"], zc["haut"]) - max(z0["bas"], zc["bas"])
+                if ov > 0.5 * min(z0["haut"] - z0["bas"], zc["haut"] - zc["bas"]):
+                    ext = min(ext, zc["bas"]) if sg == 1 else max(ext, zc["haut"])
+        ent.append(f"Idée fausse si clôture H1 {'sous' if sg == 1 else 'au-dessus de'} {ext} (au-delà de la zone d'entrée la plus proche)")
+    else:
+        z1 = zone("h1") or zone("h4")
+        if z1:
+            niv = z1["bas"] if sg == 1 else z1["haut"]
+            ent.append(f"Idée fausse si clôture H1 {'sous' if sg == 1 else 'au-dessus de'} {niv}")
+    # v4.654 : distance minimale entre le prix et l invalidation (1 ATR H1 par defaut) : en range, un niveau colle au prix serait touche par le simple bruit
+    _k = (prof or _FICHE_PROFIL_DEFAUT).get("invalid_min_atr", 1.0)
+    _a = _fiche_atr_eff(tfs)
+    if prix and _a and _k:
+        lim = prix * (1 - _a * _k / 100) if sg == 1 else prix * (1 + _a * _k / 100)
+        for i_, e_ in enumerate(ent):
+            if e_.startswith("Idée fausse"):
+                m_ = re.search(r"(?:sous|au-dessus de) ([\d.]+)", e_)
+                if m_:
+                    v_ = float(m_.group(1))
+                    if (sg == 1 and v_ > lim) or (sg == -1 and v_ < lim):
+                        ent[i_] = f"Idée fausse si clôture H1 {'sous' if sg == 1 else 'au-dessus de'} {round(lim, 4 if lim < 10 else 2)} (distance minimale : {_k:g} ATR du prix = {_a * _k:.2f} %, le niveau de zone {v_:g} est trop proche)"
+    # « Aucun trade avant »
+    if contre_tf and col == "rouge":              # en orange, un cadre contraire est une raison de prudence, pas une condition d attente
+        avant.append(f"structure {' / '.join(contre_tf)} retournée {'à la hausse (creux plus haut puis sommet plus haut)' if sg == 1 else 'à la baisse (sommet plus bas puis creux plus bas)'}")
+    for k in ("h1", "h4"):
+        p = ((tfs.get(k) or {}).get("nuage") or {}).get("pos")
+        if p is not None and p != sg:
+            avant.append(f"prix {'au-dessus du' if sg == 1 else 'sous le'} nuage {lab[k]} en clôture ({'actuellement dans le nuage' if p == 0 else 'actuellement du mauvais côté'})")
+    if "peu de place" in plafond and zo:
+        avant.append(f"{'résistance' if sg == 1 else 'support'} {kk} {'dégagée' if sg == 1 else 'dégagé'} en clôture, ou retour vers le niveau d'entrée ci-dessus")
+    if "RSI" in plafond:
+        avant.append("RSI revenu entre 30 et 70 (pas de poursuite d'un mouvement étiré)")
+    if "zone" in plafond:
+        avant.append("sortie de la zone H1 où se trouve le prix (clôture H1 au-dessus pour un long, en dessous pour un short)")
+    if col == "vert":
+        z = zone("h1")
+        a = (tfs.get("h1") or {}).get("atr_pct")
+        if z and a and abs(z["dist_pct"]) > a:
+            avant.append(f"retour vers {z['bas']}–{z['haut']} : le prix est à plus d'1 ATR H1 de l'entrée, ne pas poursuivre")
+        else:
+            avant.append("rien d'autre : signaux alignés, entrée possible sur le niveau ci-dessus")
+    if not avant:
+        avant.append("confirmation sur le niveau d'entrée ci-dessus (clôture M15 / H1 dans le sens du " + nom + ")")
+    return ent, avant
+
+
+def _fiche_avantage(concl):
+    """v4.664 : AFFICHAGE SEUL. Quand LONG et SHORT ont la meme couleur (donc la meme etiquette), dit lequel des deux a le meilleur score et de combien
+    (l'etiquette seule cache l'ecart). Aucune couleur ni aucun score modifie ; le bot n'en tient aucun compte. None si les couleurs different ou si un score manque."""
+    try:
+        cl, cs = concl["long"], concl["short"]
+        if cl.get("couleur") != cs.get("couleur") or cl.get("couleur") == "gris" or cl.get("score") is None or cs.get("score") is None:
+            return None
+        sl, ss = float(cl["score"]), float(cs["score"])
+        f = lambda x: f"{x:+.1f}".replace(".", ",").replace("-", "\u2212")
+        d = ss - sl
+        if abs(d) < 1:
+            return f"Équilibré : long {f(sl)} contre short {f(ss)} (écart < 1 point)."
+        cote = "short" if d > 0 else "long"
+        pl = {"orange": "orange", "rouge": "rouges", "vert": "verts"}.get(cl["couleur"], cl["couleur"])
+        return f"{'Léger avantage' if abs(d) < 3 else 'Avantage net'} {cote} : {f(max(sl, ss))} contre {f(min(sl, ss))} ({f(abs(d))[1:]} pt) ; les deux restent {pl}. Écart d'alignement des signaux, pas une probabilité de gain."
+    except Exception:
+        return None
+
+
+def _fiche_marche_ferme(t):
+    """v4.656 : True si l actif suit un marche Forex / Or (PAXG, devises xyz) et que ce marche est ferme (week-end, nuit).
+    Meme regle que le bot (be.is_forex_open). Affichage seul : aucune couleur ni score modifie."""
+    try:
+        cfg = bot.cfg
+        fx = set()
+        for k in ("FOREX_SYMBOLS", "FOREX_SCALP_SYMBOLS", "FXSWING_SYMBOLS", "FOREX_MODE_SYMBOLS"):
+            fx |= {str(x).upper().split(":")[-1] for x in (cfg.get(k) or [])}
+        fx |= {"PAXG"}
+        return t in fx and not be.is_forex_open()
+    except Exception:
+        return False
+
+
+def fiche_pour_trade(ticker, direction):
+    """v4.653 — OBSERVATION SEULE : couleur de la fiche pour le sens d un trade (et pour l autre sens, a titre de comparaison) + tendances par cadre de temps. None si indisponible."""
+    try:
+        res = actif_fiche(ticker, "bot")
+    except Exception:
+        return None
+    sd = "long" if direction == "long" else "short"
+    od = "short" if sd == "long" else "long"
+    c = res.get("conclusion") or {}
+    a_, o_ = c.get(sd) or {}, c.get(od) or {}
+    ab = {"haussiere": "h", "baissiere": "b", "neutre": "n"}
+    if a_.get("couleur") not in ("vert", "orange", "rouge"):
+        return None                    # fiche incomplete : rien n est enregistre
+    return {"c": a_.get("couleur"), "s": a_.get("score"), "co": o_.get("couleur"), "so": o_.get("score"),
+            "t": {k: ab.get((v or {}).get("tendance"), "?") for k, v in (res.get("tfs") or {}).items() if isinstance(v, dict)},
+            "mf": 1 if res.get("marche_ferme") else 0,
+            "z": 1 if ((res.get("tfs") or {}).get("h1") or {}).get("zone_prix") else 0, "age": int(time.time() - (res.get("ts") or 0) / 1000)}
+
+
+@app.get("/api/actif/historique")
+def actif_historique(ticker: str = "", email: str = Depends(require_user)):
+    """v4.654 : historique des corrections de la fiche (celles de cet actif + les regles generales) et profil applique."""
+    t = str(ticker or "").upper().split(":")[-1]
+    h = [e for e in _FICHE_HISTORIQUE if not t or e["actif"] in (t, "tous")]
+    return {"ticker": t, "profil": {k: v for k, v in _fiche_profil(t).items() if not k.startswith("_")}, "surcharges": _fiche_profil(t)["_specifique"],
+            "profil_defaut": dict(_FICHE_PROFIL_DEFAUT), "historique": list(reversed(h)), "total_corrections": len(_FICHE_HISTORIQUE)}
+
+
+@app.get("/api/cassure/etat")
+def cassure_etat(email: str = Depends(require_user)):
+    """v4.667 : etat du module « Cassure de zone » (lecture seule) : zones armees, cassures en cours, trades ouverts."""
+    cz = getattr(bot.manual, "cassure", None)
+    if cz is None:
+        return {"ok": False}
+    ouverts = [{"id": i.get("id"), "ticker": i.get("ticker"), "sens": i.get("direction"), "type": (i.get("cassure") or {}).get("type"),
+                "niveau": (i.get("cassure") or {}).get("niveau"), "stop_pct": i.get("sl_pct"), "ouvert_ts": i.get("opened_at")} for i in cz.items_test(("opening", "open"))]
+    return {"ok": True, "actif": bool(int(float(cz.c("CASSURE_ON")))), "symboles": cz.symbols(), "etat": cz.etat, "ouverts": ouverts, "scan_sec": cz.c("CASSURE_SCAN_SEC"),
+            "regle": "Paper seulement. Accumulation de 24 h étroite ; entrée quand le prix franchit le niveau (pas après N bougies) ; Daily favorable ou neutre, jamais contraire ; rebond mesuré en prix sur le niveau cassé ; stop = niveau reperdu."}
+
+
+@app.get("/api/testana/etat")
+def testana_etat(email: str = Depends(require_user)):
+    """v4.660 : etat du module « Test Analyse Actifs » (lecture seule) : dernier passage, couleur de chaque actif suivi, raison de l absence d entree, trades ouverts."""
+    ta = getattr(bot.manual, "testana", None)
+    if ta is None:
+        return {"ok": False}
+    ouverts = [{"id": i.get("id"), "ticker": i.get("ticker"), "sens": i.get("direction"), "profil": (i.get("test_ana") or {}).get("profil"),
+                "stop_pct": i.get("sl_pct"), "inval": (i.get("test_ana") or {}).get("inval"), "ouvert_ts": i.get("opened_at")} for i in ta.items_test(("opening", "open"))]
+    return {"ok": True, "actif": bool(int(float(ta.c("TESTANA_ON")))), "symboles": ta.symbols(), "etat": ta.etat, "ouverts": ouverts, "scan_sec": ta.c("TESTANA_SCAN_SEC"),
+            "regle": "Paper seulement. Vert de la fiche pour un sens → trade au marché ; stop sur « Idée fausse » ; sortie si la fiche devient rouge ; durée maximale du profil."}
 
 
 @app.get("/api/actif/liste")
@@ -3717,22 +4218,35 @@ def actif_fiche(ticker: str, email: str = Depends(require_user)):
         px = None
     tfs, errors, candles = {}, {}, {}
     for tf, key, cnt, label in _FICHE_TFS:
-        try:
-            step = _CANDLE_MS[tf]
-            end = (now_ms // step) * step
-            raw = bot.info.post("/info", {"type": "candleSnapshot", "req": {"coin": t, "interval": tf, "startTime": int(end - (cnt + 2) * step), "endTime": now_ms}})
-            cs = [{"t": int(c["t"]), "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])} for c in (raw or []) if int(c["t"]) < end][-cnt:]
-            candles[key] = cs
-            if px is None and cs and key == "m15":
-                px = cs[-1]["c"]
-        except Exception as e:
-            errors[key] = f"{type(e).__name__}"
+        _hit = _FICHE_CANDLES.get((t, key))
+        if _hit and _t.time() - _hit[0] < _FICHE_CANDLES_TTL.get(key, 60):
+            candles[key] = _hit[1]
+            if px is None and key == "m15" and _hit[1]:
+                px = _hit[1][-1]["c"]
+            continue
+        for essai in range(3):                  # v4.653 : 3 essais (pause 0,7 s puis 1,6 s) : une limite de debit passagere (429) ne doit pas vider un cadre de temps
+            try:
+                step = _CANDLE_MS[tf]
+                end = (now_ms // step) * step
+                raw = bot.info.post("/info", {"type": "candleSnapshot", "req": {"coin": t, "interval": tf, "startTime": int(end - (cnt + 2) * step), "endTime": now_ms}})
+                cs = [{"t": int(c["t"]), "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])} for c in (raw or []) if int(c["t"]) < end][-cnt:]
+                if not cs:
+                    raise ValueError("aucune bougie")
+                candles[key] = cs
+                _FICHE_CANDLES[(t, key)] = (_t.time(), cs)
+                errors.pop(key, None)
+                if px is None and cs and key == "m15":
+                    px = cs[-1]["c"]
+                break
+            except Exception as e:
+                errors[key] = f"{type(e).__name__}: {str(e)[:70]}"
+                _t.sleep(0.7 if essai == 0 else 1.6)
         _t.sleep(0.08)
     if not px:
         raise HTTPException(status_code=404, detail=f"Aucun prix / aucune bougie pour {t}")
     for tf, key, cnt, label in _FICHE_TFS:
         if key in candles:
-            tfs[key] = _fiche_tf(candles[key], px, label)
+            tfs[key] = _fiche_tf(candles[key], px, label, _fiche_profil(t))
         else:
             tfs[key] = {"label": label, "erreur": errors.get(key, "indisponible")}
     var = {}
@@ -3762,13 +4276,31 @@ def actif_fiche(ticker: str, email: str = Depends(require_user)):
         verdict = "Tendances alignées à la BAISSE"
     elif ups and dns:
         verdict = "Tendances CONTRAIRES entre cadres de temps (prudence)"
+    elif dns >= 2 and ups == 0:
+        verdict = "Baisse sur " + " + ".join(v["label"] for v in tfs.values() if isinstance(v, dict) and v.get("tendance") == "baissiere") + " (autres cadres neutres)"
+    elif ups >= 2 and dns == 0:
+        verdict = "Hausse sur " + " + ".join(v["label"] for v in tfs.values() if isinstance(v, dict) and v.get("tendance") == "haussiere") + " (autres cadres neutres)"
     else:
         verdict = "Pas de tendance nette"
-    res = {"ticker": t, "prix": px, "variation": var, "flux": flux, "tfs": tfs, "verdict": verdict,
+    manq = [v["label"] for v in tfs.values() if isinstance(v, dict) and v.get("erreur")]
+    if manq:       # v4.653 : cadre(s) manquant(s) : AUCUNE couleur (une conclusion sur un seul cadre de temps serait trompeuse)
+        verdict = "Données incomplètes : " + ", ".join(manq) + " indisponible(s)"
+        _g = {"couleur": "gris", "libelle": "DONNÉES INCOMPLÈTES : pas de conclusion", "score": None, "max": 12.5, "entrees": [], "aucun_trade_avant": [],
+              "raisons": ["Cadres de temps manquants : " + ", ".join(manq) + " (limite de débit Hyperliquid probable) : relance l'analyse dans quelques secondes."]}
+        concl = {"long": dict(_g), "short": dict(_g)}
+    else:
+        _pf = _fiche_profil(t)
+        concl = {"long": _fiche_conclusion(tfs, "long", _pf, px), "short": _fiche_conclusion(tfs, "short", _pf, px)}
+    res = {"ticker": t, "prix": px, "variation": var, "flux": flux, "tfs": tfs, "verdict": verdict, "conclusion": concl,
+           "profil": {k: v for k, v in _fiche_profil(t).items() if not k.startswith("_")}, "profil_specifique": _fiche_profil(t)["_specifique"],
            "ichimoku_resume": {k: {1: "au-dessus", 0: "dans", -1: "sous"}.get(v) for k, v in ich.items()},
+           "avantage": None if manq else _fiche_avantage(concl),      # v4.664 : affichage seul
+           "marche_ferme": ("Marché Forex / Or FERMÉ (week-end ou nuit) : PAXG continue de s'échanger sur Hyperliquid mais sur un carnet fin et sans l'or de référence. "
+                            "Volatilité (ATR), structure, zones et flux peu fiables ; risque de saut (gap) à la réouverture du marché.") if _fiche_marche_ferme(t) else None,
            "erreurs": errors or None, "ts": now_ms, "version": be.BOT_VERSION,
-           "avertissement": "Lecture de données publiques, aucune consigne de trading ; le bot n'en tient aucun compte."}
-    _FICHE_CACHE[t] = (_t.time(), res)
+           "avertissement": "Lecture de données publiques, aucune consigne de trading ; le bot n'en tient aucun compte. Les couleurs mesurent l'alignement des signaux (règles fixes), PAS une probabilité de gain mesurée."}
+    if not manq:                       # un resultat incomplet n est jamais garde en cache
+        _FICHE_CACHE[t] = (_t.time(), res)
     return res
 
 
@@ -3893,7 +4425,8 @@ def server_status(email: str = Depends(require_user)):
     try:
         lt = getattr(bot, "_last_ws_tick", None)
         out["ws"] = {"connected": bot.info is not None, "healthy": bool(bot._is_ws_healthy()) if bot.info is not None else False,
-                     "last_tick_age_s": round(now - lt, 1) if lt else None, "stale_after_s": bot.cfg.get("WS_STALE_AFTER_SEC", 20)}
+                     "last_tick_age_s": round(now - lt, 1) if lt else None, "stale_after_s": bot.cfg.get("WS_STALE_AFTER_SEC", 20),
+                     "diag": bot.ws_diag(), "resume": bot._ws_diag_resume()}
         lc = getattr(bot, "_last_cycle_ts", None)
         out["last_cycle_age_s"] = round(now - lc, 1) if lc else None
         out["cycle_interval_s"] = bot.cfg.get("CYCLE_INTERVAL", 10)
@@ -4045,6 +4578,14 @@ def manual_submit(body: ManualOrderBody, email: str = Depends(require_user)):
     if item.get("status") == "failed":
         raise HTTPException(400, f"Ouverture impossible : {item.get('error')}")
     return item
+
+
+@app.post("/api/manual/orders/{item_id}/fire")
+def manual_fire_now(item_id: int, body: dict = Body(default=None), email: str = Depends(require_user)):
+    """v4.666 : declenche un ordre programme MAINTENANT au prix actuel (action volontaire ; un ordre « reel » ouvre un vrai trade).
+    v4.668 : body {"check": true} = renvoie les avertissements sans declencher ; {"force": true} = declenche malgre les avertissements (apres confirmation)."""
+    b = body or {}
+    return _manual_call(bot.manual.fire_now, item_id, bool(b.get("force")), bool(b.get("check")))
 
 
 @app.delete("/api/manual/orders/{item_id}")

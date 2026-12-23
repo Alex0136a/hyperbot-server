@@ -2685,3 +2685,181 @@ Demande : un bouton qui permet de choisir un actif et donne tendances (haussièr
 - Panneau Scalp, carte « 🔎 FICHE ACTIF » (au-dessus de « SUIVI PAR ACTIF ») : bouton « 🔎 Fiche actif » → liste déroulante (PAXG, BTC, puis les actifs suivis) → « Analyser ».
 - `GET /api/actif/liste` et `GET /api/actif/fiche?ticker=…` : bougies CLOTUREES Hyperliquid (4 appels `candleSnapshot` : M15, H1, H4, Daily ; cache 60 s). Par cadre de temps : tendance (EMA50 / EMA200, repli EMA20 / EMA50 si moins de 200 bougies, base affichée), support et résistance les plus proches (zones de pivots du Top-Down, avec distance en % et nombre de contacts), prix « dans une zone clé », nuage Ichimoku (au-dessus / dans / sous, distance au bord, épaisseur, couleur, nuage futur), Tenkan / Kijun, Chikou, lecture synthétique, RSI 14, ATR %, EMA. Plus : variation 24 h / 7 j, haut / bas 24 h, flux d'achats des 10 dernières minutes, verdict d'alignement des tendances.
 - Les zones et l'Ichimoku réutilisent `mtf_analysis` (mêmes calculs que le Top-Down et l'Ichimoku du Scalp).
+
+## v4.652 — Fiche actif déplacée en haut de « Trading Manuel », CSV, conclusion long / short en feu tricolore
+
+- La carte « 🔎 FICHE ACTIF » (v4.651) est maintenant un composant propre (`FicheActifCard`), en haut de l'onglet « ✋ Trading Manuel », visible sans rien déplier (elle n'est plus dans le panneau Scalp).
+- Bouton « ⬇ CSV de cette fiche » : une ligne par cadre de temps (Daily, H4, H1, M15) avec tendance, support, résistance, nuage Ichimoku, RSI, ATR, EMA, plus la conclusion long / short, les variations, le flux, les raisons et l'avertissement.
+- Conclusion par sens (`conclusion.long` / `conclusion.short` dans `/api/actif/fiche`, `_fiche_conclusion`) : 🔴 **fortement déconseillé**, 🟠 **risqué, environ 50/50**, 🟢 **signaux alignés : favorable**. Règles fixes et lisibles : points par cadre de temps dans le sens du trade (Daily 2, H4 2, H1 2, M15 1, moins si contraire), position du prix par rapport au nuage, Tenkan / Kijun, place avant le support / la résistance H1 (en ATR), RSI H1 étiré. Rouge : score ≤ −3, ou Daily ET H4 contre, ou H4 ET H1 contre. Vert : score ≥ 7,5 sans blocage, avec au moins 1 ATR de place et sans RSI étiré ; sinon orange. Prix dans le nuage H1 ET H4 : jamais vert.
+- **Important : ces couleurs mesurent l'alignement des signaux, PAS une probabilité de gain.** Aucun étalonnage sur des résultats réels n'a été fait : « vert » n'a jamais été mesuré à 75 % de réussite (ni à aucun autre taux). À mesurer : enregistrer la couleur au moment des trades pour en tirer un vrai taux de réussite par couleur.
+- Ajout (même version) : sous chaque conclusion, **« Entrée à : »** (un ou plusieurs points : retest du support / de la résistance H1, H4, M15, Daily avec contacts et distance, entrée sur cassure H1, niveau d'invalidation) et **« Aucun trade avant : »** (la situation attendue : cadres de temps à retourner, clôture du bon côté du nuage H1 / H4, RSI revenu entre 30 et 70, zone adverse dégagée ; en vert, retour vers l'entrée si le prix est à plus d'1 ATR H1). Repris dans le CSV (`entree_long/short`, `aucun_trade_avant_long/short`). Niveaux issus des zones calculées, sans donnée future ; lecture, pas une consigne.
+- Fiche plus factuelle (même version) : la **tendance de chaque cadre de temps est lue sur la structure du prix** (derniers sommets et creux confirmés par ZigZag : sommets ET creux plus hauts = haussière, plus bas = baissière, sinon neutre), plus sur les moyennes EMA50 / EMA200, trop lentes. Le fond EMA reste affiché « à titre d'information ». Aucune donnée au-delà du Daily, Daily limité à 120 bougies, structure lue sur les ~150 dernières bougies. Support = zone sous le prix, résistance = zone au-dessus (plus de zone commune) ; prix dans une zone = « attendre une sortie de zone ». Nuage à moins de 0,3 % du bord = demi-poids. RSI H4 / Daily étiré = −0,5. « Aucun trade avant » réécrit avec des conditions réalistes (structure retournée, clôture du bon côté du nuage, sortie de zone). CSV : colonnes structure ajoutées. Règles fixes, non étalonnées sur des résultats ; le bot n'en tient aucun compte.
+- Fiche, correctif (même version, d'après le CSV du 19/12 03:08) : zones H1 / H4 / M15 / Daily limitées à 2 ATR de large (une zone de 17 contacts sur 4,6 % ne servait pas d'entrée) ; quand le prix est DANS une zone, ses bords deviennent l'obstacle le plus proche (haut de zone pour un long, bas pour un short : « peu de place »), la cassure et l'invalidation ; entrées triées par distance, zones à 1 contact écartées ; « Aucun trade avant » ne réclame plus un retournement Daily quand la couleur n'est pas rouge.
+- Fiche, correctif 2 : l'« Idée fausse si clôture H1 … » est désormais placée AU-DELÀ de l'entrée (prochaine zone derrière le bord de zone, sinon 0,5 ATR H1), au lieu de coïncider avec le niveau d'entrée.
+- Fiche, correctif 3 (d'après la fiche PAXG) : M15 passé à « neutre » (marqué bruit) quand son ATR est sous 0,05 % (bougies trop petites pour une structure) ; l'« Idée fausse » ignore les zones à 1 contact.
+- Fiche, correctif 4 : le verdict du haut n'affiche plus « Pas de tendance nette » quand deux cadres vont dans le même sens et les autres sont neutres (ex. « Baisse sur H4 + H1 (autres cadres neutres) »).
+- Fiche, correctif 5 (d'après la fiche SOL) : « peu de place » utilise l'obstacle le plus proche parmi H1, H4 et Daily (zones H4 / Daily à 2 contacts minimum), au lieu du seul H1 : sur SOL, la résistance H4 à 0,9 ATR n'était pas vue (H1 sans résistance). Un même niveau vu sur deux cadres de temps n'apparaît qu'une fois (« support H4 + H1 »).
+
+## v4.653 — Mesure réelle de la fiche : couleur enregistrée à l'ouverture de chaque trade paper
+
+- **Observation seule, aucun effet sur les décisions** (le bot n'utilise pas la couleur) : à l'ouverture d'un trade paper (Auto zone, Scalp, Top-Down, manuel ; jamais en live), la fiche actif est calculée en arrière-plan et sa couleur pour le sens du trade est rangée dans le trade (`fiche` : couleur, score, couleur de l'autre sens, tendances d / h4 / h1 / m15, zone, délai en secondes). Un calcul toutes les 4 s au plus, cache 60 s, 3 essais maximum, abandon si le trade a plus de 15 minutes.
+- Nouvelle carte de test « Fiche actif — taux de réussite réel par couleur et par sens » (cible 40 trades) : résultats par groupe « sens · couleur » (nombre, net, % de gagnants). Jugement : au moins 10 trades par couleur et par sens, par vague ; si le vert ne bat pas le rouge dans les deux moitiés, les règles de la fiche sont à revoir.
+- CSV de l'historique : colonnes `fiche_couleur`, `fiche_score`, `fiche_couleur_autre_sens`, `fiche_tendances`, `fiche_delai_s`.
+- Les trades Tendance (table à part) ne sont pas encore couverts. Les trades ouverts avant le dépôt n'ont pas de couleur (impossible de la reconstituer sans fausser).
+- Fiche, correctif 6 (fiche SOL du 19/12 03:49 : Daily, H1 et M15 vides, couleurs ±1 calculées sur le seul H4) : chaque cadre de temps est récupéré avec 3 essais (pause 0,7 s puis 1,6 s) ; si un cadre manque encore, la fiche affiche « ⚪ DONNÉES INCOMPLÈTES : pas de conclusion » avec la cause de l'erreur, n'est pas mise en cache et n'est pas enregistrée dans les trades (fiche_pour_trade renvoie rien).
+- Fiche, correctif 7 (fiche SOL de 23:54 : M15 manquant après 3 essais) : les bougies déjà récupérées sont gardées par actif et par cadre (M15 75 s, H1 4 min, H4 15 min, Daily 1 h) ; un nouvel appel ne redemande que les cadres manquants ou périmés (4 appels réseau au lieu d'1 en général, ce qui allège la limite de débit) ; l'erreur de chaque cadre manquant est ajoutée au CSV (`erreur_m15;…`).
+- Fiche, correctif 8 (fiche BTC de 00:01 : « Idée fausse sous 46 780 » alors que l'entrée proposée était 45 652–46 535) : l'invalidation est toujours placée au-delà de la zone d'entrée la plus lointaine (prochaine zone à 2 contacts derrière elle, sinon son bord), jamais entre le prix et l'entrée.
+- Fiche, correctif 9 (fiche SOL de 00:07 : « Idée fausse au-dessus de 69,088 » sur un short à 60,3) : l'invalidation se place au-delà de la zone d'entrée la PLUS PROCHE (étendue aux zones qui la chevauchent), et non de la plus lointaine listée (zone Daily à 5,7 %).
+
+## v4.654 — Fiche : profil par actif et historique des corrections par actif
+
+- **Profil par actif** (`_FICHE_PROFIL_DEFAUT` / `_FICHE_PROFILS` dans api.py) : les seuils de la fiche sont des réglages (ATR M15 minimum 0,05 %, largeur maximale des zones 2 ATR, demi-poids du nuage sous 0,3 %, RSI étiré 70 / 30, place minimale 1 ATR H1). Valeurs par défaut pour tous les actifs ; une surcharge par actif n'est ajoutée que lorsqu'une fiche réelle en montre le besoin, avec sa raison dans l'historique. **Aucune surcharge à ce jour** : les valeurs par défaut ont suffi pour BTC, PAXG et SOL.
+- **Historique des corrections** (`/api/actif/historique`, bouton « 🛠 Historique des corrections » dans la fiche) : liste datée, par actif, du problème constaté et de la correction (11 entrées), avec le profil appliqué à l'actif choisi. La fiche affiche aussi une ligne « Profil … » sous le verdict.
+- **Banc de contrôle** (hors dépôt, fichier fiche_regress.py de la session) : rejoue toutes les fiches CSV reçues, par actif, et vérifie des invariants (entrées du bon côté du prix, au moins 2 contacts, invalidation au-delà de l'entrée et à moins de 4 % du prix, blocage = rouge, jamais deux verts). Passé sur 12 fiches BTC / PAXG / SOL ; il détecte bien les deux défauts d'invalidation corrigés.
+- Fiche, correctif 10 (fiche BTC de 00:25) : une zone à 1 contact n'est plus considérée comme « zone clé » dans laquelle se trouve le prix (plus d'entrées sur ses bords ni de « 0,0 ATR de place ») ; accord « 1 contact ». Fiche ajoutée au banc de contrôle (13 fiches, 0 problème) avec une vérification dédiée.
+- Fiche, correctif 11 (fiche BTC de 00:30) : règle uniforme, un obstacle (support / résistance) doit avoir au moins 2 contacts sur tous les cadres de temps pour « peu de place », la cassure et l'invalidation. Mesuré sur les 14 fiches du banc : aucune couleur ni aucun score modifié, 0 problème.
+- Fiche, correctif 12 (fiche BTC du 19/12 20:46, marché en range) : l'« Idée fausse » est au moins à 1 ATR H1 du prix (réglage `invalid_min_atr` du profil, 1,0 par défaut) ; si le niveau de zone est plus proche, la fiche affiche la distance minimale et rappelle le niveau de zone. Aucune couleur ni score modifié ; banc de contrôle : 17 fiches, 0 problème, avec un contrôle dédié.
+
+## v4.668 — « ▶ Maintenant » : l'ordre manuel passe au-dessus des règles (avertissement + confirmation, plus de blocage)
+
+**Demande (22/12 20:59)** : « que les commandes manuelles soient au-dessus de toutes les règles ; seul un avertissement suivi d'une demande de confirmation devrait suffire ». Le 22/12 à 20:41, le bouton de la v4.666 avait refusé un ordre sur zone (« contre la tendance H1 de BTC (au-dessus de sa moyenne 20 H1) ») alors que l'utilisateur voulait le déclencher.
+
+- **Avant (v4.666)** : le bouton ne sautait que le déclencheur ; les conditions de validité (opportunité de la stratégie, zone encore valide dont la règle BTC H1, conditions de tendance, sortie de tendance non immédiate) BLOQUAIENT l'ordre (il restait programmé).
+- **Maintenant** : ces conditions deviennent des AVERTISSEMENTS. Le bouton interroge d'abord `POST /api/manual/orders/{id}/fire` avec `{"check": true}` (rien n'est déclenché) ; si des avertissements existent, la fenêtre les liste (« ⚠️ AVERTISSEMENT — cet ordre ne respecte pas les règles du bot : • … Tu restes juge du risque. Déclencher MAINTENANT … malgré cela ? ») ; sur confirmation, `{"force": true}` déclenche l'ordre. Sans avertissement : la confirmation habituelle. Ordre réel : avertissement supplémentaire « ORDRE RÉEL » inchangé.
+- **Traçabilité** : un ordre forcé porte dans son motif « ✋ Déclenché MANUELLEMENT malgré : … » et le champ `force_fire` (liste des règles passées) pour les mesures.
+- **Garde-fous techniques conservés** (pas des règles de stratégie) : ordre introuvable ou déjà déclenché, prix indisponible. Sans `force`, l'API renvoie `{"ok": false, "confirm": true, "warnings": [...]}` et ne déclenche rien (même si un client saute la vérification).
+- **Inchangé** : les règles automatiques (Auto zone, Scalp, Tendance, Cassure de zone) ; seul un clic manuel les contourne. Le déclenchement NATUREL d'un ordre programmé garde ses vérifications. Après ouverture, le trade est géré normalement (stop, verrou du pic).
+- **Hors périmètre, à ta décision** : les autres actions manuelles (création d'un ordre, taille) ne sont pas modifiées par cette version ; dis-moi si l'une d'elles te bloque aussi.
+
+**Tests** : 9 contrôles OK (avertissement sans déclenchement, demande de confirmation sans `force`, déclenchement forcé et motif tracé, ordre sans avertissement, avertissements cumulés, refus techniques conservés) ; `cassure_zone` : 29 contrôles toujours OK.
+
+## v4.667 — Nouveau mode test « 🧪 Cassure de zone » (paper, indépendant)
+
+**Demande (22/12)** : le bot surveille 24 h / 24 ; il doit reconnaître seul les cassures et les rebonds (le 22/12 à 18:00, 5 longs déclenchés à la main avec « ▶ Maintenant » sur la cassure de BTC ont tous gagné, +2,75 $, mais c'était un seul événement).
+
+**Règles de la demande appliquées** : (1) mode à part entière, aucun mode existant n'est modifié ; (2) la cassure est le FRANCHISSEMENT DU NIVEAU (prix en direct), pas un nombre de bougies ; (3) le rebond est mesuré en PRIX, pas en minutes ; (4) Daily favorable ou NEUTRE, jamais contraire.
+
+**Fonctionnement** (`cassure_zone.py`, scan toutes les 20 s, 10 actifs `CASSURE_SYMBOLS`, paper codé en dur) :
+- **Accumulation** : les 24 dernières bougies H1 cloturées tiennent dans une zone de 3,5 % de large au plus (`CASSURE_ZONE_BARS`, `CASSURE_ZONE_MAX_PCT`). La zone reste armée (12 h) même quand la bougie de cassure glisse dans la fenêtre.
+- **Cassure** : le prix en direct dépasse le sommet (ou passe sous la base) de la zone de 0,15 % (`CASSURE_MARGE_PCT`) → entrée au marché, dans ce sens. Si la cassure est vue trop tard (déjà à plus de 1,5 ATR H1 du niveau, `CASSURE_MAX_EXT_ATR`), pas d'entrée au marché : on attend un rebond.
+- **Rebond** : après une cassure, le prix revient près du niveau (de 0,5 ATR en dessous à 0,25 ATR au-dessus pour un long) sans perdre la zone, puis repart de 0,4 % depuis son point le plus bas (haut) (`CASSURE_REBOND_PCT`) → entrée dans le sens de la cassure. Une seule entrée de rebond par zone.
+- **Daily** : lecture de la fiche (structure ZigZag + cassure de structure) ; long refusé si le Daily est baissier, short refusé s'il est haussier ; Daily inconnu refusé.
+- **Stop** : niveau cassé reperdu (niveau − 0,5 ATR H1 pour un long), borné entre 0,4 % et 3 % (au-delà : pas d'entrée). **Objectif** : hauteur de la zone (1 à 4 %), puis suiveur et verrou du pic comme les ordres sur zone (verrou dès 33 % de l'objectif, garde 50 %). Durée maximale 24 h (`CASSURE_HOLD_H`).
+- **Limites** : 60 $ ×3, 3 trades ouverts au plus (`CASSURE_MAX_OPEN`), un par actif, délai de 4 h par actif et sens. Ces trades n'occupent pas l'actif pour les autres modes (Scalp, Auto zone, Tendance) et inversement.
+- **Interface** : carte « 🧪 Cassure de zone » (zone, prix, Daily et statut de chaque actif) à côté de « Test Analyse Actifs » ; filtre d'historique « 🧪 Cassure de zone » ; catalogue d'hypothèses `cassure_zone` (cible 40 événements, longs/shorts et cassure/rebond séparés). Réglages `CASSURE_*` dans les réglages avancés ; coupe-circuit `CASSURE_ON = 0`.
+
+**Tests** : 29 contrôles OK sur données simulées (zone, marge, Daily non contraire, stop, cassure au franchissement, mèche qui revient, cassure vue trop tard puis rebond, niveau reperdu, plafond de trades, zone conservée après la barre de cassure).
+
+**Limites / à juger** : exploratoire. Sur 60 jours de bougies H1 (12 actifs, BTC −45 %), les cassures haussières perdaient (−1,2 à −2,4 % par trade) et les baissières gagnaient (+0,1 à +0,8 %) : le résultat dépend du régime. À juger à ≥ 40 ÉVÉNEMENTS DISTINCTS (les entrées simultanées d'une même cassure comptent pour un seul), longs et shorts séparés, cassure et rebond séparés, par vague. Scalp (rebond / cassure de base 1 min, TP 0,6 %) n'est pas modifié ; les deux tournent en parallèle pour comparaison. Aucune règle de décision d'un autre mode n'est changée.
+
+## v4.666 — Ordres programmés : bouton « ▶ Maintenant » (déclenchement au prix actuel)
+
+Demande du 22/12 : pouvoir déclencher un ordre programmé au prix actuel, sans attendre que le prix touche son niveau.
+- Nouveau bouton « ▶ Maintenant » à côté de « Modifier » / « Annuler » dans le tableau « Ordres programmés ». Une confirmation affiche l'ordre, le prix actuel et, pour un ordre RÉEL, un avertissement explicite (un vrai trade sera ouvert sur Hyperliquid) ; en paper : « aucun argent réel ».
+- Nouveau point d'accès `POST /api/manual/orders/{id}/fire` → `ManualTrading.fire_now`. Fonctionne pour tous les types : prix ≥ / ≤, heure, rebond / repli confirmé, ordre sur zone.
+- SEUL le déclencheur (niveau, heure, rebond) est court-circuité. L'ouverture suit exactement le chemin habituel (numéro de trade, stop, objectif, taille, levier de l'ordre).
+- Les conditions de validité sont vérifiées AVANT : opportunité encore valable (stratégies du bot), zone encore valide (ordre sur zone), conditions de tendance de l'ordre. Si l'une manque : message d'erreur et l'ordre RESTE programmé (rien n'est annulé, contrairement au déclenchement automatique). Refus aussi si le prix est indisponible, si l'ordre n'existe plus ou s'il est déjà en cours de déclenchement (double clic).
+- Aucun réglage, aucune règle automatique modifiée : l'action n'a lieu que sur ton clic.
+- Test avec un faux gestionnaire d'ordres (10 cas : paper, ordre inconnu, déjà ouvert, prix indisponible, opportunité non valable, zone cassée, tendance non remplie / remplie, rebond live, double clic) ; non testé avec Hyperliquid réel.
+
+Fichiers : `manual_trading.py`, `api.py`, `index_src.html` / `index.html` (UI 4.666), `bot_engine.py` (BOT_VERSION 4.666), `README.md`.
+
+## v4.665 — Fiche : cassure de structure (la structure ne reste plus « neutre » pendant une cassure)
+
+Constat du 22/12 17:38 (fiche BTC 47 676, capture 47 703 : +6,4 %) : H1 et M15 lus « neutre », verdict « Pas de tendance nette », alors que le prix avait cassé le dernier sommet de +3 à 4 %, au-dessus des nuages (H1 +3,5 %, M15 +4,9 %), Ichimoku haussier, RSI 69 / 87. Cause : la structure est lue sur les pivots ZigZag CONFIRMÉS (recul de 2 ATR) ; pendant la cassure, le dernier sommet confirmé reste l'ancien.
+- `mtf_analysis.zigzag_features` renvoie en plus `bos` (1 / −1 / 0) et `bos_niveau` : le segment en cours a dépassé le dernier sommet (creux) confirmé et le prix reste à ≥ 1 ATR au-delà. `hs`, `ls` et le reste sont INCHANGÉS : zone_orders, scalp_crypto et le suivi ZigZag du bot ne bougent pas.
+- Fiche : structure neutre + cassure haussière (baissière) → lue haussière (baissière) ; structure opposée + cassure → lue neutre. La carte affiche « cassure haussière du niveau X (structure confirmée « neutre » → lue « haussiere ») » ; CSV : colonne `cassure_structure` ajoutée EN FIN de ligne.
+- Rejeu de la fiche du 22/12 : H1 lu haussier = long +4,0 / short −7,0 (avant : +2,0 / −5,0) ; H1 + M15 = long +5,0 / short −8,0. Couleurs inchangées (long orange : résistance H4 à 1 ATR, Daily sous son nuage, RSI M15 87).
+- Mesure sur 60 jours de bougies H1 (12 actifs, 15 336 lectures) : la marge de 1 ATR ramène les cassures reperdues à 6 h de 20 % à 10 % ; la lecture change sur ≈ 8 à 12 % des barres. ATTENTION : ces 60 jours sont une baisse (BTC −45 %) : les cassures baissières sont suivies de +0,3 % à 6 h, les cassures haussières de −0,2 % (≈ nul). C'est une correction de LECTURE (cohérence avec le graphique), pas un signal prédictif.
+- Banc de contrôle : 21 fiches (dont fiche_BTC_202612222136), 0 problème ; test synthétique (structure baissière puis cassure franche → lue neutre).
+
+Fichiers : `mtf_analysis.py`, `api.py`, `index_src.html` / `index.html` (UI 4.665), `bot_engine.py` (BOT_VERSION 4.665), `README.md`.
+
+## v4.664 — Fiche : ligne « avantage » quand long et short ont la même étiquette (AFFICHAGE SEUL)
+
+Demande du 22/12 (fiche BTC) : « Long et Short, même conclusion : n'y a-t-il rien pour basculer d'un côté ? ». Les deux sens affichaient « signaux partagés : penche défavorable » alors que leurs scores étaient −2 (long) et −1 (short) : l'écart était invisible.
+- Nouvelle ligne sous les deux cartes : « ⚖️ Léger avantage short : −1,0 contre −2,0 (1,0 pt) ; les deux restent orange. » Seuils : écart < 1 point = « Équilibré » ; 1 à 3 = « Léger avantage » ; ≥ 3 = « Avantage net ». Rien n'est affiché si les couleurs diffèrent, si les données sont incomplètes ou si un score manque.
+- Champ `avantage` de la fiche et ligne `avantage` du CSV. AUCUNE couleur ni aucun score modifié ; le bot n'en tient aucun compte. Entrée ajoutée à l'historique des corrections de la fiche.
+- Banc de contrôle : 20 fiches rejouées (dont fiche_BTC_202612221548), 0 problème ; 7 cas testés sur la fonction (écart < 1, léger, net, couleurs différentes, gris, score manquant).
+- Rejeu de la fiche BTC du 22/12 (un changement à la fois) : un seul changement fait passer un sens au rouge (H4 ou H1 baissier, ou H1 au-dessus du nuage…), mais le vert exige que le Daily, le H4, le H1 et le M15 s'alignent (cassure baissière combinée + H4 et Daily baissiers : short vert +11). Niveaux de la fiche : clôture H1 sous 45199 (déclencheur short) ou au-dessus de 46066 (déclencheur long).
+
+Fichiers : `api.py`, `index_src.html` / `index.html` (UI 4.664), `bot_engine.py` (BOT_VERSION 4.664).
+
+## v4.663 — WebSocket : prix temps réel via fastAssetCtxs (allMids est déprécié)
+
+Constat du 20/12 21:04 (diagnostic v4.662) : « allMids 11 s, allMids xyz jamais, trades 0 s, bougies 0 s ; connexion âgée de 13 s (472 msg, traitement max 1 ms) ». Le serveur n'envoie que l'instantané de allMids à l'ouverture puis se tait, et n'a jamais envoyé le flux xyz (devises). La documentation officielle Hyperliquid marque `allMids` comme DÉPRÉCIÉ (« utiliser fastAssetCtxs »). Les alarmes et reconnexions étaient donc la réaction à un flux qui ne diffuse plus ; entre-temps le suivi par cycle (10 s) faisait le travail.
+- Nouveau : abonnement brut au canal `fastAssetCtxs` après chaque connexion (démarrage et reconnexion). Charge utile base64 + DEFLATE brut, lue dans le rappel du socket (le SDK 0.24.1 ne connaît pas ce canal ; ces messages ne lui sont pas transmis). Premier message = instantané, puis seulement les actifs modifiés (fusionnés, traités au plus 4 fois par seconde).
+- Les prix (`midPx`, sinon `markPx`) alimentent les mêmes traitements qu'avant : crypto → `_on_ws_allmids`, devises `xyz:` → `_on_ws_allmids_forex`. Aucun changement de règle de décision.
+- allMids reste abonné en parallèle (repli) ; le réabonnement doux (v4.661) inclut maintenant fastAssetCtxs.
+- Format inattendu ou erreur de lecture : une seule ligne d'événement `fast_format` par connexion (avec le début du message) dans le diagnostic WebSocket ; rien d'autre ne change.
+- Réglage : WS_FAST_CTX_ON (1 = nouveau canal, 0 = comme en v4.662). L'alarme ajoute « fastAssetCtxs Xs » aux canaux vus par le socket.
+- Non testé sur Hyperliquid réel (pas d'accès depuis l'environnement de développement) : testé avec des charges synthétiques base64+DEFLATE (8 cas : instantané, mises à jour partielles, enveloppe, JSON avec espaces, format invalide, abonnement, option à 0). À vérifier chez toi : l'alarme doit afficher « fastAssetCtxs 0s » et le « dernier prix » rester < 2 s ; sinon regarde l'événement `fast_format`.
+
+## v4.662 — WebSocket : diagnostic au niveau du socket (aucun changement de comportement)
+
+Constat du 20/12 (v4.661) : après un réabonnement au flux de prix, les prix reviennent 1 s puis se taisent à nouveau 10 s plus tard ; alarmes à 20:53:01, 20:55:01, 20:55:37, 20:56:01, 20:56:12 sur la même connexion, alors que transactions et bougies arrivent. Le réabonnement ne règle donc rien dans cet état. Il faut savoir si le SERVEUR n'envoie plus les prix ou si le SDK ne les transmet plus à notre rappel.
+- Chaque message reçu est compté PAR CANAL au niveau du socket, avant le SDK (allMids, allMids xyz, trades, candle, pong, subscriptionResponse, error) : l'alarme indique l'âge de chaque canal (« socket : allMids …, trades …, bougies … »), le panneau Serveur liste les canaux vus (`canaux_socket`).
+- Les messages d'erreur du serveur (canal `error`) et les réponses d'abonnement reçues plus de 30 s après l'ouverture de la connexion (donc celles de nos réabonnements) sont inscrits au journal (« 🔌 WebSocket : message du serveur … ») ; une même ligne n'est pas répétée avant 10 s.
+- Lecture : « socket : allMids = quelques secondes » alors que « dernier prix = 10 s » → le serveur envoie, le SDK ou notre rappel ne traite pas ; « socket : allMids = 10 s » → le serveur ne l'envoie plus.
+- Corrige au passage un `import re` manquant dans bot_engine.py (introduit pour ce diagnostic, détecté au test).
+
+## v4.661 — WebSocket : réabonnement au flux de prix avant de refaire toute la connexion
+
+Constat (journal du 20/12, v4.657) : « dernier prix il y a 11 s ; dernier message WS 1 s ; dernière transaction WS 1 s ; connexion âgée de 23 s (365 msg, traitement max 25 ms, 0 > 200 ms) ; aucune fermeture signalée ». La connexion est vivante et les transactions / bougies arrivent : seul le flux de prix (allMids) se tait, ni blocage local ni coupure franche. Le bot refaisait alors toute la connexion (~100 abonnements), ce qui enchaînait des reconnexions (connexion de 23 s déjà neuve). La cause du silence du seul flux de prix n'est pas identifiée (serveur ou SDK).
+- Nouveau : si le flux de prix est muet (≥ 10 s) alors que d'autres messages arrivent (< 5 s), le bot envoie un désabonnement puis un abonnement au flux de prix (crypto et xyz) sans refaire la connexion ni toucher aux rappels du SDK (`_ws_soft_resub`). Attente 12 s entre deux tentatives, 2 tentatives au plus ; ensuite reconnexion complète comme avant. Reconnexion complète aussi si tout se tait, si le SDK signale une fermeture, ou si le silence des prix dépasse WS_SOFT_MAX_SEC (30 s).
+- Inchangé : l'alarme et le repli sur le suivi par cycle de 10 s dès 10 s de silence des prix ; la sécurité des positions n'est pas modifiée. Pire cas : si le réabonnement ne sert à rien, la reconnexion complète arrive après environ 25 s au lieu de 10 s (les positions restent suivies par le cycle).
+- Réglages : WS_SOFT_RESUB_ON (1 = nouveau comportement, 0 = comme avant), WS_SOFT_MAX_SEC (30).
+- Diagnostic : l'alarme et le panneau Serveur séparent le flux de prix crypto et le flux xyz, et comptent les réabonnements (`reabonnements_prix`).
+- Non testé sur Hyperliquid réel (pas d'accès depuis l'environnement de développement) : testé avec un faux WebSocket (9 cas).
+
+## v4.660 — « Test Analyse Actifs » : le vert de la fiche décide (paper, module indépendant)
+
+Demande du 20/12 : tester la couleur verte comme décision, sans toucher aux filtres ni aux réglages des autres modes. Nouveau fichier `test_analyse.py`.
+- **Quand** : toutes les 5 min, la fiche de 10 actifs (BTC, ETH, SOL, HYPE, LINK, AAVE, SUI, PAXG, XRP, BNB ; PAXG seulement marché ouvert) est calculée (appels espacés de 3 s). Si elle est VERTE pour un sens (et pas pour l'autre), un trade PAPER est ouvert au marché (60 $, levier 3, 4 trades Test ouverts au plus, un par actif, délai de 4 h avant de rouvrir le même actif et le même sens). **Jamais de live** : le mode est codé en dur à « paper ».
+- **Profil** (la fiche choisit) : Daily + H4 + H1 + M15 tous dans le sens → « Tendance/Swing » (durée maximale 72 h) ; vert sans le Daily aligné → « Scalp/Auto zone » (durée maximale 6 h).
+- **Sortie** : stop en prix sur le niveau « Idée fausse » de la fiche (entre 0,3 et 3 % du prix, sinon pas d'entrée) ; sortie si la fiche devient ROUGE pour ce sens (pas à l'orange) ; durée maximale du profil. Pas d'objectif.
+- **Indépendance** : les trades portent `test_ana` et l'étiquette « 🧪 Test Analyse Actifs · profil » ; `ticker_busy` les ignore, donc ils n'occupent pas l'actif pour les autres modes ; aucun filtre existant n'est modifié.
+- **Visibilité** : encadré « 🧪 Test Analyse Actifs » (Trading Manuel, sous la fiche) avec la couleur de chaque actif, la raison de l'absence d'entrée et les trades ouverts (`GET /api/testana/etat`) ; filtre d'origine « 🧪 Test Analyse Actifs » dans l'historique ; carte de test `test_analyse_actifs` (cible 40, par profil et sens) ; colonnes `fiche_*` du CSV (couleur enregistrée à l'ouverture).
+- **Réglages** : TESTANA_ON (1/0), TESTANA_NOTIONAL_USD, TESTANA_LEVERAGE, TESTANA_MAX_OPEN, TESTANA_COOLDOWN_H, TESTANA_HOLD_TREND_H, TESTANA_HOLD_SCALP_H.
+- **Limite connue** : le délai de réouverture est gardé en mémoire (il repart à zéro après un redémarrage).
+- Référence : Auto zone + Scalp du 19-20/12 : 19 trades, 0 vert (14 orange, 5 rouge), 6 gagnants, −9,79 $. Le vert est rare : prévoir plusieurs semaines pour atteindre 40 trades.
+
+## v4.659 — Fiche : couleur suivie aussi sur le Scalp (carte séparée)
+
+- Les scalps enregistraient déjà la couleur de la fiche à l'ouverture, mais la carte `fiche_couleurs` les mélangeait aux Auto zone. Elle est maintenant limitée aux trades hors Scalp, et une nouvelle carte `fiche_couleurs_scalp` suit le Scalp seul (cible 40 ; groupes « sens · couleur » ; colonnes `fiche_*` de l'historique CSV).
+- Constat de départ (20/12) : 2 scalps (EIGEN long), tous deux fiche rouge (« Daily ET H4 contre » alors que M15 et H1 étaient haussiers) : +0,03 $ et −0,79 $. Trop peu pour conclure.
+- Mesure seule : le bot n'utilise toujours pas la couleur pour décider. Une règle « H4 + H1 + M15 alignés exigés pour le Scalp » ne se décide qu'après au moins 40 scalps.
+
+## v4.658 — Auto zone : le mode tendance exige un Daily favorable en structure
+
+Constat (historique paper 19-20/12) : 17 longs Auto zone « fenêtre », −9,03 $ (5 gagnants). 10 étaient en mode tendance (stop 2 %, 24 h) : 1 gagnant, −8,75 $ (95 % de la perte, 6 des 7 stops loss) ; les 7 autres : 4 gagnants, −0,28 $. Le mode tendance ne vérifiait que « dernier prix au-dessus de l'EMA 20 en H1 et H4 et de l'EMA 5 en Daily » ; le Daily en structure (fiche actif) n'était jamais haussier sur ces 10 trades. Échantillon petit (10 trades, non indépendants) : décision à confirmer à ≥ 40 trades.
+- Nouvelle règle : le mode tendance n'est activé que si, EN PLUS du critère de moyennes, le Daily est favorable en structure (long : sommets ET creux plus hauts ; short : plus bas ; même lecture ZigZag que la fiche, `daily_structure_ok`). Sinon l'ordre reste un Auto zone normal (stop et objectif normaux, sortie d'hésitation active) : aucun ordre n'est supprimé.
+- Réglage `ZONEORD_TREND_D1_STRUCT` (1 = nouvelle règle, 0 = comportement d'avant). Toute erreur ou historique Daily insuffisant → pas de mode tendance.
+- Mesure : l'ordre porte `tm_d1_refus` quand il aurait été en mode tendance sans cette exigence ; colonne `tendance_refuse_daily` dans l'historique CSV, pour comparer plus tard ces trades aux autres.
+- Auto zone normal et ordres shorts : inchangés.
+
+## v4.657 — WebSocket : diagnostic des coupures (aucun changement de comportement)
+
+Contexte : le 19/12 au soir, trois alarmes « WebSocket hors service » (21:38, 22:41, 22:44) puis deux reconnexions à 13 s d'intervalle, sans ligne « 🔌 connexion fermée » : le flux se tait sans fermeture signalée. Cause non identifiée (hypothèse non prouvée : rafale d'instantanés bougies / transactions traitée par le fil unique du SDK pendant plus de 10 s). Cette version ne corrige rien, elle sert à trancher :
+- L'alarme est écrite AVANT la tentative de reconnexion (avant : après, avec l'état d'avant, d'où « Reconnexion effectuée » puis « ALARME » puis « rétabli »).
+- La ligne d'alarme détaille : âge du dernier prix, du dernier message WS, de la dernière transaction WS, âge de la connexion, nombre de messages, temps de traitement max, messages > 200 ms, fermeture signalée ou non par le SDK (`_ws_diag_resume`).
+- Panneau « Serveur » : ligne « WebSocket (diagnostic) » (connexion n°, âge, messages, temps de traitement moyen / max, reconnexions, flux transactions vivant) et les derniers événements.
+- À décider après lecture des chiffres : délai de grâce après reconnexion (non fait).
+
+## v4.656 — Fiche actif : libellés sans « risqué » ni « 50/50 »
+
+Tout trade est risqué : le mot n'apprend rien. « 50/50 » annonçait une probabilité jamais mesurée. Les libellés décrivent maintenant uniquement l'état des signaux (aucun changement de score, de couleur ni de règle de décision) :
+- rouge : « FORTEMENT DÉCONSEILLÉ : à contre-courant des signaux »
+- orange : « SIGNAUX PARTAGÉS : penche défavorable / sans avantage net / penche favorable » (score < 2 / 2 à 5 / ≥ 5)
+- vert : « FAVORABLE : signaux alignés »
+Banc de non-régression : 17 fiches rejouées, 0 problème (scores et couleurs identiques).
+
+**Fiche, marché Forex / Or fermé** : la fiche ne signalait pas que le marché de l'or était fermé (samedi soir : ATR H1 0,05 %, 52 transactions en 10 min). Pour PAXG et les devises xyz, un bandeau « 🔒 Marché Forex / Or FERMÉ » s'affiche en tête de la fiche quand `is_forex_open()` (même règle que le bot) est faux, et le CSV contient une ligne `marche_ferme`. Affichage seul : aucune couleur ni score modifié. L'état est aussi enregistré à l'ouverture d'un trade manuel paper (`fiche.mf`). Entrée ajoutée à l'historique des corrections (PAXG).
+
+**Fiche, correctif PAXG (compression H1)** : quand l'H1 est très calme (PAXG 21:50 : ATR H1 0,051 %), les mesures en ATR H1 devenaient trop petites : « Idée fausse » à 0,06 % du prix (balayée par le bruit) et « place » gonflée (5,9 ATR). L'ATR de référence est désormais max(ATR H1, moitié de l'ATR H4), pour la « place » et la distance minimale d'invalidation (nouvelle fonction `_fiche_atr_eff`). Règle commune à tous les actifs ; elle ne joue que quand l'H1 est calme. Effet mesuré sur les 18 fiches du banc : seules les 4 fiches PAXG changent d'un point de score (aucune couleur ne change) ; les fiches BTC et SOL sont identiques. Invalidation du short PAXG : 3 643,85 au lieu de 3 637,1. Entrée ajoutée à l'historique des corrections (PAXG).
+
+## v4.655 — Connexion Hyperliquid : plus de WebSocket perdus quand la connexion échoue (429)
+
+- **Cause constatée** (journal du 19/12 21:05 : « Connexion Hyperliquid échouée — ClientError 429 — nouvelle tentative dans 30s ») : le SDK démarre le WebSocket AVANT les requêtes REST d'initialisation (`Info(skip_ws=False)`). Quand une requête échoue (429), la connexion WebSocket restait ouverte : 2 par tentative (multi-DEX puis repli), toutes les 30 s. Vérifié avec le SDK 0.24.1 : +2 threads par tentative. Hyperliquid limite chaque IP à 10 connexions WebSocket simultanées et 30 nouvelles par minute : les tentatives ratées pouvaient bloquer la vraie connexion.
+- **Correction** (`connect_hyperliquid`, bot_engine.py) : initialisation REST seule (`skip_ws=True`), WebSocket attaché seulement après réussite ; un 429 ne déclenche plus le repli « sans DEX » (une seule série de requêtes) ; délai entre tentatives croissant 30 / 45 / 60 / 90 / 120 s au lieu de 30 s fixe. Test : 0 thread perdu après 4 échecs (+8 avant) ; connexion réussie : WebSocket attaché et démarré une fois ; 429 : une requête REST, aucun WebSocket.
+- Ce qui reste hors de portée : le 429 lui-même (limite de l'IP Railway, partagée avec d'autres usages) ; la correction évite seulement qu'il aggrave la situation.

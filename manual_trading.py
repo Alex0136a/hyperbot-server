@@ -26,23 +26,45 @@ En perp live, le SL choisi est aussi pose en ORDRE NATIF sur Hyperliquid
 (protection meme si le bot est arrete). En SPOT, la protection est geree par
 le bot uniquement.
 """
+import re
 import threading
 import time
 from datetime import datetime
 
 import db
 import bot_engine as be
+import mtf_analysis as mtf_a
+import scalp_crypto                  # v4.421 : mode Scalp crypto (paper / live)
+import zone_orders                   # v4.517 : ordres sur zone programmes par le bot
+import cassure_zone                  # v4.667 : « Cassure de zone » (paper, cassure d un niveau / rebond sur le niveau casse)
+import test_analyse                  # v4.660 : « Test Analyse Actifs » (paper, le vert de la fiche decide)
 import swing_support as sups     # v4.381 : niveaux Swing Support (ticket prepare depuis une alerte)
+
+def origin_label(d):
+    """v4.529 : origine lisible d un trade / ordre : (code, libelle). Ordre sur zone programme par le bot, ordre libre manuel, ou la strategie."""
+    ss = d.get("strategy_source")
+    if d.get("cassure"):      # v4.667
+        return "cassure", "🧪 Cassure de zone · " + ("rebond" if (d.get("cassure") or {}).get("type") == "rebond" else "cassure")
+    if d.get("test_ana"):      # v4.660
+        return "testana", "🧪 Test Analyse Actifs · " + str((d.get("test_ana") or {}).get("profil") or "")
+    if d.get("zone_order"):
+        return "zone", "🎯 Auto zone"
+    if ss == "libre":
+        return "manuel", "✋ Manuel"
+    return ("scalp" if ss == "scalp_crypto" else "autre"), STRATEGY_LABELS.get(ss, ss)
+
 
 STRATEGY_LABELS = {
     "libre": "Ordre libre",
     "swing_support": "Swing Support",
+    "scalp_crypto": "Scalp",
     "forex": "Forex",
     "accumulation": "Accumulation",
     "spot_accumulation": "Spot-Accum",
     "funding_contrarian": "Funding",
+    "hl_import": "Importé Hyperliquid",
 }
-FREE_LIKE = ("libre", "swing_support")     # tickets sans opportunite du bot a confirmer
+FREE_LIKE = ("libre", "swing_support", "scalp_crypto")     # tickets sans opportunite du bot a confirmer
 OPEN_STATUSES = ("scheduled", "opening", "open", "closing")
 TREND_FR = {"haussiere": "haussière", "baissiere": "baissière", "neutre": "neutre"}  # v4.343
 FEE_ROUND_TRIP = be.FEE_RATE_TAKER_ESTIMATE * 2
@@ -64,6 +86,10 @@ class ManualTrading:
         self._trend_last = {}     # v4.343 : id -> derniere verification de la regle de sortie sur tendance
         self._last_persist = {}
         self._load()
+        self.scalp = scalp_crypto.ScalpEngine(bot, self)      # v4.421
+        self.zones = zone_orders.ZoneOrders(bot, self)      # v4.517
+        self.testana = test_analyse.TestAnalyse(bot, self)      # v4.660
+        self.cassure = cassure_zone.CassureZone(bot, self)      # v4.667
 
     # ─────────────────────────────── outils ──────────────────────────────
     @property
@@ -71,6 +97,7 @@ class ManualTrading:
         return self.bot.cfg
 
     def _log(self, msg, level="info"):
+        msg = re.sub(r"#-(\d+)", r"P\1", str(msg))      # v4.562 : un ordre programme n a pas de numero de trade
         self.bot.emit("log", {"msg": f"✋ {msg}", "level": level})
 
     def _wallet(self):
@@ -101,7 +128,7 @@ class ManualTrading:
                 for sk, st in list(pool.items()):
                     if st.position and be.ticker_from_slot_key(sk) == ticker:
                         return True
-            return any(i.get("status") in ("opening", "open", "closing") and i.get("ticker") == ticker for i in list(self.items.values()))
+            return any(i.get("status") in ("opening", "open", "closing") and i.get("ticker") == ticker and not i.get("test_ana") and not i.get("cassure") for i in list(self.items.values()))      # v4.660 : les trades « Test Analyse Actifs » n occupent pas l actif pour les autres modes
         except Exception:
             return False
 
@@ -111,12 +138,12 @@ class ManualTrading:
         now = time.time()
         with self.lock:
             for c in candidates:
-                if self.ticker_busy(c["ticker"]):
+                if self._opp_busy(strategy, c["ticker"]):
                     continue
                 key = (strategy, c["ticker"], c["signal"])
                 opp = self.opportunities.get(key)
                 is_new = False
-                if opp is None or now - opp["last_seen"] > self._ttl():
+                if opp is None or now - opp["last_seen"] > self._ttl(strategy):
                     opp = {"strategy": strategy, "ticker": c["ticker"], "direction": c["signal"],
                            "first_seen": now}
                     self.opportunities[key] = opp
@@ -134,26 +161,43 @@ class ManualTrading:
                     if _push is not None:
                         _push.on_opportunity(dict(opp))
 
-    def _ttl(self):
+    def _ttl(self, strategy=None):
+        if strategy == "scalp_crypto":      # v4.454 : une ouverture Scalp reste proposee en manuel pendant 5 min (puis disparait)
+            return float(self.cfg.get("MANUAL_SCALP_OPP_TTL_SEC", 300))
         return self.cfg.get("MANUAL_OPPORTUNITY_TTL_SEC", 120)
+
+    def _opp_busy(self, strategy, ticker):
+        """Opportunite non proposable car l actif est occupe. Scalp : seul un trade LIVE sur l actif compte (l opportunite sert a
+        ouvrir en live ; le trade paper que le Scalp vient d ouvrir ne doit pas la masquer)."""
+        if strategy != "scalp_crypto":
+            return self.ticker_busy(ticker)
+        try:
+            if any(i.get("mode") == "live" and i.get("ticker") == ticker and i.get("status") in ("scheduled", "opening", "open", "closing")
+                   for i in list(self.items.values())):
+                return True
+            return bool(self._bot_live_position_on(ticker))
+        except Exception:
+            return False
 
     def get_opportunity(self, strategy, ticker, direction):
         opp = self.opportunities.get((strategy, ticker, direction))
-        if opp and time.time() - opp["last_seen"] <= self._ttl():
+        if opp and time.time() - opp["last_seen"] <= self._ttl(strategy):
             return opp
         return None
 
     def list_opportunities(self):
         now = time.time()
         with self.lock:
-            for key in [k for k, o in self.opportunities.items() if now - o["last_seen"] > self._ttl() * 5]:
+            for key in [k for k, o in self.opportunities.items() if now - o["last_seen"] > self._ttl(o["strategy"]) * 5]:
                 del self.opportunities[key]
             out = []
             for o in self.opportunities.values():
-                valid = now - o["last_seen"] <= self._ttl()
-                if not valid or self.ticker_busy(o["ticker"]):     # v4.382 : plus proposee si une position vient de s ouvrir
+                ttl = self._ttl(o["strategy"])
+                valid = now - o["last_seen"] <= ttl
+                if not valid or self._opp_busy(o["strategy"], o["ticker"]):     # v4.382 : plus proposee si une position vient de s ouvrir
                     continue
                 out.append({**o, "strategy_label": STRATEGY_LABELS.get(o["strategy"], o["strategy"]),
+                            "left_sec": max(0, round(ttl - (now - o["last_seen"]))), "ttl_sec": ttl,
                             "age_sec": round(now - o["first_seen"]),
                             "current_price": self.price(o["ticker"], "perp"),
                             "spot_available": self.spot_pair(o["ticker"]) is not None and o["direction"] == "long"})
@@ -332,6 +376,7 @@ class ManualTrading:
     _BT_KINDS = ("bounce_support", "reject_resistance", "breakout_up", "breakout_down")
     _BT_ARM_BARS, _BT_HOLD_BARS, _BT_MIN_N = 18, 24, 8        # validite 72 h, tenue max 96 h, echantillon minimal
     _BT_FEE = 0.0009                                          # aller-retour (2 x 0,045 %)
+    _BT_CONFIRM_PCT = 0.3                                     # v4.419 : rebond / repli de confirmation par defaut (%)
 
     @staticmethod
     def _levels(kind, price, a, sup, res, zs):
@@ -431,27 +476,47 @@ class ManualTrading:
                 if j0 is None:
                     i += 6
                     continue
-                fee_r = self._BT_FEE * trig / L["risk"]
-                r, end = None, j0
-                if (c[j0]["l"] <= sl) if long else (c[j0]["h"] >= sl):       # stop touche dans la bougie de declenchement
+                entry, risk, gain, ek = trig, L["risk"], L["gain"], j0
+                confirm_mode = kind in ("bounce_support", "reject_resistance")
+                if confirm_mode:
+                    # v4.419 : on n ouvre pas au contact du niveau : il faut un rebond (ou un recul) de confirmation depuis le
+                    # point extreme. Le point extreme est suivi bougie apres bougie ; l entree se fait a extreme x (1 +/- confirmation).
+                    cf = self._BT_CONFIRM_PCT / 100.0
+                    ext = c[j0]["l"] if long else c[j0]["h"]
+                    ek, entered = None, False
+                    for k in range(j0 + 1, min(i + 1 + self._BT_ARM_BARS, len(c))):
+                        ext = min(ext, c[k]["l"]) if long else max(ext, c[k]["h"])
+                        if (c[k]["l"] <= sl) if long else (c[k]["h"] >= sl):       # le niveau a cede avant la confirmation : pas d entree
+                            break
+                        lvl = ext * (1 + cf) if long else ext * (1 - cf)
+                        if (c[k]["c"] >= lvl) if long else (c[k]["c"] <= lvl):
+                            entry, ek, entered = c[k]["c"], k, True      # entree au CLOTURE de la bougie de confirmation (prudent : evite le biais d anticipation)
+                            break
+                    risk, gain = abs(entry - sl), abs(tp - entry)
+                    if not entered or risk <= 0 or ((tp <= entry) if long else (tp >= entry)):
+                        i += 6
+                        continue
+                fee_r = self._BT_FEE * entry / risk
+                r, end = None, ek
+                if (not confirm_mode) and ((c[ek]["l"] <= sl) if long else (c[ek]["h"] >= sl)):       # stop touche dans la bougie de declenchement
                     r, losses = -1.0, losses + 1
                 else:
-                    last = min(j0 + self._BT_HOLD_BARS, len(c) - 1)
-                    for j in range(j0 + 1, last + 1):
+                    last = min(ek + self._BT_HOLD_BARS, len(c) - 1)
+                    for j in range(ek + 1, last + 1):
                         hit_sl = (c[j]["l"] <= sl) if long else (c[j]["h"] >= sl)
                         hit_tp = (c[j]["h"] >= tp) if long else (c[j]["l"] <= tp)
                         if hit_sl:                                            # stop prioritaire (hypothese prudente)
                             r, losses, end = -1.0, losses + 1, j
                             break
                         if hit_tp:
-                            r, wins, end = L["gain"] / L["risk"], wins + 1, j
+                            r, wins, end = gain / risk, wins + 1, j
                             break
                     if r is None:
                         end = last
-                        r = ((c[last]["c"] - trig) if long else (trig - c[last]["c"])) / L["risk"]
+                        r = ((c[last]["c"] - entry) if long else (entry - c[last]["c"])) / risk
                         tos += 1
                 rs.append(r - fee_r)
-                if j0 >= i_half:
+                if ek >= i_half:
                     rrec.append(r - fee_r)
                 i = max(i + 1, end + 1)
             n = len(rs)
@@ -507,7 +572,9 @@ class ManualTrading:
             risk, gain = abs(trig - sl), abs(tp - trig)
             if risk <= 0 or gain <= 0:
                 return
-            out.append({"id": kind, "side": side, "label": label, "wait": wait_txt, "execution": ex,
+            ent = {"bounce_support": "bounce_up", "reject_resistance": "bounce_down"}.get(kind, ex)    # v4.419 : on n ouvre qu apres confirmation
+            out.append({"id": kind, "side": side, "label": label, "wait": wait_txt, "execution": ex, "entry_execution": ent,
+                        "confirm_pct": ManualTrading._BT_CONFIRM_PCT if ent != ex else None,
                         "trigger": trig, "trigger_dist_pct": (trig / price - 1) * 100,
                         "sl": sl, "tp": tp, "sl_pct": risk / trig * 100, "tp_pct": gain / trig * 100,
                         "rr": gain / risk, "aligned": bool(aligned), "note": note})
@@ -692,14 +759,23 @@ class ManualTrading:
                 pts += 0.5; why.append((0.5, f"Funding {fa:+.0f} %/an : les shorts paient (foule short)"))
         SEUIL, RR_MIN = 3.0, 1.2          # score minimal ; gain/risque minimal d une entree immediate
         wait = []
-        if pts >= SEUIL:
-            side, label = "long", "LONG"
-        elif pts <= -SEUIL:
-            side, label = "short", "SHORT"
+        # v4.456 : HIERARCHIE DES ECHELLES — H4 et D1 donnent la DIRECTION (biais), le H1 prend la DECISION d entrer.
+        # Biais : H4 (poids 2) + D1 (poids 1) ; direction retenue a partir de +/-2. Le H1 doit etre dans le meme sens, sinon ATTENDRE.
+        sg = lambda t: 1 if t == "haussiere" else (-1 if t == "baissiere" else 0)
+        t4, td, t1 = T("h4"), T("d1"), T("h1")
+        bias_pts = 2 * sg(t4) + sg(td)
+        bias = "long" if bias_pts >= 2 else ("short" if bias_pts <= -2 else None)
+        side, label = None, "ATTENDRE"
+        if bias is None:
+            wait.append("H4 et D1 ne donnent pas de direction claire (il faut au moins une tendance H4 nette, non contredite par le D1).")
+        elif sg(t1) != (1 if bias == "long" else -1):
+            h1txt = "indisponible" if t1 is None else ("neutre" if sg(t1) == 0 else "contraire")
+            wait.append(f"H4/D1 donnent la direction {bias.upper()}, mais le H1 est {h1txt} : on attend que le H1 confirme avant d'entrer.")
+        elif (bias == "long" and pts >= SEUIL) or (bias == "short" and pts <= -SEUIL):
+            side, label = bias, bias.upper()
         else:
-            side, label = None, "ATTENDRE"
-            wait.append(f"Signaux insuffisants ou partagés (score {pts:+.1f}, il faut au moins ±{SEUIL:.0f}).")
-        lean = "long" if pts > 0 else ("short" if pts < 0 else None)
+            wait.append(f"Direction {bias.upper()} confirmée par le H1, mais signaux insuffisants ou partagés (score {pts:+.1f}, il faut au moins ±{SEUIL:.0f}).")
+        lean = bias or ("long" if pts > 0 else ("short" if pts < 0 else None))
         conf = "forte" if abs(pts) >= 4.5 else ("moyenne" if abs(pts) >= SEUIL else "faible")
         # niveaux de reference (structure H4) pour le sens penche
         plan = None
@@ -726,7 +802,7 @@ class ManualTrading:
         why.sort(key=lambda x: -abs(x[0]))
         return {"wait": wait, "verdict": label, "side": side, "lean": lean, "score": round(pts, 1), "confidence": conf,
                 "reasons": [t for _, t in why], "plan": plan,
-                "note": "Conseil indicatif fondé sur des règles (tendance, RSI, zones, BTC, funding) — pas une garantie."}
+                "note": "Conseil indicatif fondé sur des règles (H4/D1 = direction, H1 = décision, puis RSI, zones, BTC, funding) — pas une garantie."}
 
     def _check_trend_entry(self, ticker, required):
         """Condition d entree sur la tendance H4 : leve ManualError si elle n est pas remplie
@@ -798,6 +874,12 @@ class ManualTrading:
             raise ManualError("TP1 : la part a cloturer doit etre comprise entre 5 % et 95 %.")
         if p.get("mode") == "live" and p.get("market") == "spot":
             raise ManualError("TP1 (cloture partielle) n est pas disponible en spot LIVE.")
+        if p.get("mode") == "live" and p.get("market") == "perp" and p.get("notional_usd"):
+            nt = float(p["notional_usd"])
+            if nt * cp / 100 < 10.0 or nt * (100 - cp) / 100 < 10.0:
+                need = 10.0 / (min(cp, 100 - cp) / 100)
+                raise ManualError(f"TP1 : Hyperliquid refuse les ordres < 10 $ ; avec {cp:.0f} % cloture il faut une position d au moins {need:.0f} $ "
+                                  f"(actuelle {nt:.0f} $). Augmente la taille, change la part cloturee ou retire le TP1.")
         p["tp1_pct"], p["tp1_close_pct"] = t1, cp
         p["tp1_be"] = bool(p.get("tp1_be", True))
 
@@ -822,7 +904,34 @@ class ManualTrading:
                               "La sortie anticipee du mode ne s applique pas aux trades manuels."]})
         return p
 
-    def propose(self, strategy, ticker, direction, market="perp"):
+    def _propose_scalp(self, ticker, direction, market, _preset=False):
+        """v4.454 : ticket prepare depuis une ouverture Scalp (valable 5 min) : memes stop / objectif / levier / taille / laisser courir
+        que le Scalp ; ouverture LIVE par defaut, tout reste modifiable."""
+        opp = self.get_opportunity("scalp_crypto", ticker, direction)
+        if _preset:
+            opp = opp or {}
+        else:
+            if opp is None:
+                raise ManualError("Cette ouverture Scalp n est plus proposee (valable 5 min).")
+            if self._opp_busy("scalp_crypto", ticker):
+                raise ManualError(f"Une position LIVE est deja ouverte sur {ticker}.")
+        if market == "spot":
+            raise ManualError("Scalp : marche perp uniquement.")
+        p = self._propose_free(ticker, direction, "perp")
+        cfg = self.cfg
+        lev = max(int(cfg.get("SCALP_LEVERAGE", 3)), 1)
+        notional = float(cfg.get("SCALP_NOTIONAL_USD", 60.0))
+        p.update({"strategy": "scalp_crypto", "free": False, "no_ttp": True, "leverage": lev, "notional_usd": round(notional, 2),
+                  "margin_usd": round(notional / lev, 2), "sl_pct": float(cfg.get("SCALP_SL_PCT", 0.65)), "sl_basis": "stop Scalp",
+                  "tp_pct": float(cfg.get("SCALP_TP_PCT", 0.6)), "tp_basis": "objectif Scalp", "default_mode": "live",
+                  "reasons": list(opp.get("reasons") or []) + ["Reglages du mode Scalp appliques (stop, objectif, levier, taille, laisser courir) : tout est modifiable."]})
+        if int(cfg.get("SCALP_RUN_ENABLED", 1)):
+            p.update({"tp_run": True, "tp_run_lock_pct": 0.0, "tp_run_trail_pct": float(cfg.get("SCALP_RUN_TRAIL_PCT", 0.2))})
+        if int(cfg.get("SCALP_BE_ENABLED", 0)):
+            p.update({"be_arm_pct": float(cfg.get("SCALP_BE_ARM_PCT", 0.4)), "be_lock_pct": float(cfg.get("SCALP_BE_LOCK_PCT", 0.1))})
+        return p
+
+    def propose(self, strategy, ticker, direction, market="perp", _preset=False):
         if strategy == "libre":
             # v4.415 : par defaut, tout ticket manuel (crypto) s ouvre avec les reglages du mode Swing Support
             # (stop, objectif, levier, taille, laisser courir). Les marches Forex (xyz:) gardent les reglages libres.
@@ -835,11 +944,16 @@ class ManualTrading:
             return self._propose_free(ticker, direction, market)
         if strategy == "swing_support":
             return self._propose_swing_support(ticker, direction, market)
+        if strategy == "scalp_crypto":
+            return self._propose_scalp(ticker, direction, market, _preset=_preset)
         opp = self.get_opportunity(strategy, ticker, direction)
-        if opp is None:
-            raise ManualError("Cette opportunite n est pas (ou plus) valable dans ce sens.")
-        if self.ticker_busy(ticker):
-            raise ManualError(f"Une position est deja ouverte sur {ticker} : opportunite non proposee.")
+        if _preset:      # v4.455 : reglages par defaut d un mode appliques a un ticket existant : aucune opportunite requise
+            opp = opp or {}
+        else:
+            if opp is None:
+                raise ManualError("Cette opportunite n est pas (ou plus) valable dans ce sens.")
+            if self.ticker_busy(ticker):
+                raise ManualError(f"Une position est deja ouverte sur {ticker} : opportunite non proposee.")
         if market == "spot" and (direction != "long" or not self.spot_pair(ticker)):
             raise ManualError("Pas de marche spot disponible pour cet actif (le spot n autorise que l achat).")
         cfg = self.cfg
@@ -891,6 +1005,21 @@ class ManualTrading:
             "live_available": self.bot.exchange is not None and bool(self._wallet()),
             "min_notional_usd": 10.0,
         }
+
+    PRESETS = ("scalp_crypto", "swing_support", "libre", "accumulation", "spot_accumulation", "funding_contrarian", "forex")
+
+    def preset(self, preset, ticker, direction, market="perp"):
+        """v4.455 — reglages par defaut d un MODE (taille, levier, stop, objectif, laisser courir, trailing, verrou), pour les appliquer
+        a un ticket, un ordre programme ou une position ouverte. Aucune opportunite du mode n est requise."""
+        if preset not in self.PRESETS:
+            raise ManualError("Mode inconnu.")
+        if preset == "libre":
+            return self._propose_free(ticker, direction, market)
+        if preset == "swing_support":
+            return self._propose_swing_support(ticker, direction, market, mirror=True)
+        if preset == "scalp_crypto" and market == "spot":
+            market = "perp"
+        return self.propose(preset, ticker, direction, market, _preset=True)
 
     # ───────────────────────────── validations ───────────────────────────
     def has_live_perp(self, ticker, exclude_id=None):
@@ -950,6 +1079,7 @@ class ManualTrading:
         lev = int(p.get("leverage") or 1)
         if not 1 <= lev <= int(self.cfg.get("MANUAL_MAX_LEVERAGE", 20)):
             raise ManualError(f"Levier hors limites (1 a {self.cfg.get('MANUAL_MAX_LEVERAGE', 20)}).")
+        self._check_leverage_cap(p["ticker"], p.get("market", "perp"), lev)
         p["leverage"] = lev
         notional = float(p.get("notional_usd") or 0)
         if notional <= 0:
@@ -972,10 +1102,18 @@ class ManualTrading:
         arm, trail = float(p.get("ttp_arm_pct") or 0), float(p.get("ttp_trail_pct") or 0)
         if arm and not (0.05 <= arm <= 500 and 0.02 <= trail <= 100):
             raise ManualError("Trailing TP invalide (armement 0,05-500 %, repli 0,02-100 %).")
-        if p["execution"] not in ("now", "price_above", "price_below", "time"):
+        if p["execution"] not in ("now", "price_above", "price_below", "time", "bounce_up", "bounce_down"):
             raise ManualError("Type d execution invalide.")
-        if p["execution"] in ("price_above", "price_below") and not float(p.get("trigger_price") or 0) > 0:
+        if p["execution"] in ("price_above", "price_below", "bounce_up", "bounce_down") and not float(p.get("trigger_price") or 0) > 0:
             raise ManualError("Prix de declenchement manquant.")
+        if p["execution"] in ("bounce_up", "bounce_down"):
+            try:
+                cf = float(p.get("confirm_pct") if p.get("confirm_pct") not in (None, "") else 0.3)
+            except (TypeError, ValueError):
+                raise ManualError("Confirmation du rebond invalide.")
+            if not 0.05 <= cf <= 10:
+                raise ManualError("Confirmation du rebond : entre 0,05 % et 10 %.")
+            p["confirm_pct"] = cf
         if p["execution"] == "time" and not float(p.get("trigger_time") or 0) > time.time():
             raise ManualError("L heure de declenchement doit etre dans le futur.")
         if p["mode"] == "live":
@@ -1009,23 +1147,29 @@ class ManualTrading:
                 "tp_run": bool(p.get("tp_run")) and p.get("tp_pct") not in (None, "", 0),
                 "tp_run_lock_pct": float(p.get("tp_run_lock_pct") or 0), "tp_run_trail_pct": float(p.get("tp_run_trail_pct") or 0.5),
                 "tp_run_armed": False,
+                # v4.445 — stop au seuil de rentabilite : des que le gain maximal atteint be_arm_pct, le SL monte a entree + be_lock_pct
+                "be_arm_pct": float(p.get("be_arm_pct") or 0) or None, "be_lock_pct": float(p.get("be_lock_pct") or 0.1), "be_done": False,
                 # v4.404 — TP1 : cloture partielle ; le reste continue vers le TP2 (tp_pct)
                 "tp1_pct": float(p["tp1_pct"]) if p.get("tp1_pct") not in (None, "", 0) else None,
                 "tp1_close_pct": float(p.get("tp1_close_pct") or 50), "tp1_be": bool(p.get("tp1_be", True)),
                 "tp1_done": False, "realized_pnl": 0.0, "realized_fees": 0.0,
+                # v4.524 — ECHELLE DE VERROUS (Scalp) : paliers en % du prix ; apres un gain maximal >= palier + progression, le stop monte au palier
+                "lock_ladder": [float(x) for x in p["lock_ladder"]] if p.get("lock_ladder") else None, "ladder_prog_pct": float(p.get("ladder_prog_pct") or 0.03), "ladder_lvl": 0.0,
                 # v4.343 — verrou progressif du SL + criteres de tendance (choix manuels)
                 "lock_arm_pct": p.get("lock_arm_pct"), "lock_fraction": p.get("lock_fraction"), "lock_active": False,
                 "trend_entry": p.get("trend_entry"), "trend_exit": p.get("trend_exit"),
                 "execution": p["execution"],
                 "trigger_price": float(p["trigger_price"]) if p.get("trigger_price") else None,
                 "trigger_time": float(p["trigger_time"]) if p.get("trigger_time") else None,
+                "confirm_pct": float(p["confirm_pct"]) if p.get("confirm_pct") else None,      # v4.419 : rebond / repli confirme
+                "bounce_ext": None,
                 "expires_at": now + float(p.get("expiry_hours") or self.cfg.get("MANUAL_ORDER_EXPIRY_HOURS", 24)) * 3600,
                 "require_valid": bool(p.get("require_valid", True)),
                 "confidence": opp.get("confidence"), "reasons": opp.get("reasons", []),
                 "created_at": now, "trade_uid": be.make_trade_uid("manual"),
             }
             status = "opening" if p["execution"] == "now" else "scheduled"
-            item["id"] = db.manual_insert(status, item)
+            item["id"] = db.manual_insert(status, item, provisional=(status == "scheduled"))      # v4.562 : ordre programme = repere provisoire, numero de trade a l ouverture
             item["status"] = status
             self.items[item["id"]] = item
         if p["execution"] == "now":
@@ -1035,6 +1179,12 @@ class ManualTrading:
         return self.public(item)
 
     def _trigger_text(self, item):
+        if item["execution"] == "bounce_up":
+            return (f"si le prix descend a {item['trigger_price']:.6g}, puis rebondit de {item.get('confirm_pct') or 0.3:g} % depuis son point bas"
+                    + (f" (arme, point bas {item['bounce_ext']:.6g})" if item.get("bounce_ext") else ""))
+        if item["execution"] == "bounce_down":
+            return (f"si le prix monte a {item['trigger_price']:.6g}, puis recule de {item.get('confirm_pct') or 0.3:g} % depuis son point haut"
+                    + (f" (arme, point haut {item['bounce_ext']:.6g})" if item.get("bounce_ext") else ""))
         if item["execution"] == "price_above":
             return f"si le prix monte a {item['trigger_price']:.6g}"
         if item["execution"] == "price_below":
@@ -1160,13 +1310,27 @@ class ManualTrading:
         return (fill or ep["entry"] or price), abs(ep["szi"])
 
     def _asset_max_leverage(self, ticker):
-        try:
-            for u in (self.bot.info.meta() or {}).get("universe", []):
-                if u.get("name") == ticker:
-                    return int(u.get("maxLeverage") or 0) or None
-        except Exception:
-            pass
-        return None
+        """Levier maximal Hyperliquid de l actif (meta natif, cache 10 min). None si inconnu (ex. marches xyz:)."""
+        cache = getattr(self, "_maxlev_cache", None)
+        if cache is None or time.time() - cache[0] > 600:
+            m = {}
+            try:
+                for u in (self.bot.info.meta() or {}).get("universe", []):
+                    if u.get("name") and u.get("maxLeverage"):
+                        m[u["name"]] = int(u["maxLeverage"])
+            except Exception:
+                if cache:
+                    return cache[1].get(ticker)
+            cache = self._maxlev_cache = (time.time(), m)
+        return cache[1].get(ticker)
+
+    def _check_leverage_cap(self, ticker, market, lev):
+        """v4.417 : refuse un levier superieur au maximum Hyperliquid de l actif (sinon l ordre part avec un autre levier)."""
+        if market == "spot":
+            return
+        mx = self._asset_max_leverage(ticker)
+        if mx and lev > mx:
+            raise ManualError(f"Levier x{lev} impossible : Hyperliquid limite {ticker} a x{mx}.")
 
     def _spot_available(self, token):
         state = self.bot.info.spot_user_state(self._wallet()) or {}
@@ -1253,6 +1417,10 @@ class ManualTrading:
             move_pct = sign * (exit_price - item["entry_price"]) / item["entry_price"] * 100
             pnl = item["qty"] * (exit_price - item["entry_price"]) * sign + float(item.get("realized_pnl") or 0)    # v4.404 : + partie deja encaissee au TP1
             fees = item["notional_usd"] * FEE_ROUND_TRIP + float(item.get("realized_fees") or 0)
+            if item.get("strategy_source") == "swing_support":      # v4.439 : ce qu aurait donne un stop a 2 % / 3 % du prix (observation seule)
+                item["shadow"] = {"actual_pct": round(move_pct, 3), "trough_pct": round(float(item.get("trough_pct") or min(0.0, move_pct)), 3),
+                                  "s2_pct": -2.0 if "shadow2_ts" in item else round(move_pct, 3),
+                                  "s3_pct": -3.0 if "shadow3_ts" in item else round(move_pct, 3)}
             item.update({"status": "closed", "closed_at": time.time(), "exit_price": exit_price,
                          "pnl": pnl, "fees_est": fees, "reason": reason, "exit_source": source, "error": None})
             self._save(item)
@@ -1312,6 +1480,7 @@ class ManualTrading:
                 for ap in (state or {}).get("assetPositions", []):
                     p = ap.get("position", {}) or {}
                     if p.get("coin") == it["ticker"]:
+                        row["raw_position"] = {k: p.get(k) for k in ("coin", "szi", "entryPx", "leverage", "marginUsed", "positionValue", "liquidationPx", "unrealizedPnl", "returnOnEquity", "maxLeverage")}
                         row["hl_leverage"] = p.get("leverage")
                         row["marginUsed"] = p.get("marginUsed")
                         row["positionValue"] = p.get("positionValue")
@@ -1321,6 +1490,12 @@ class ManualTrading:
                             row["effective_leverage"] = None
             except Exception as e:
                 row["error"] = f"{type(e).__name__}: {e}"
+            row["max_leverage_meta"] = self._asset_max_leverage(it["ticker"])
+            try:       # reglage de levier de l actif cote Hyperliquid (source officielle du levier applique)
+                aad = self.bot.info.post("/info", {"type": "activeAssetData", "user": wallet, "coin": it["ticker"]})
+                row["active_asset_data"] = {k: (aad or {}).get(k) for k in ("leverage", "maxTradeSzs", "availableToTrade", "markPx")}
+            except Exception as e:
+                row["active_asset_data"] = f"indisponible ({type(e).__name__}: {e})"
             out["positions"].append(row)
         try:
             out["aligned"] = self.sync_leverage(force=True)
@@ -1329,7 +1504,19 @@ class ManualTrading:
         for row in out["positions"]:
             it = self.items.get(row["id"])
             row["tracked_leverage_after"] = it.get("leverage") if it else None
+            row["note"] = it.get("leverage_note") if it else None
         return out
+
+    def _enforce_leverage(self, it, want):
+        """v4.415 : tente de remettre sur Hyperliquid le levier voulu (une seule fois par trade, sauf force). Renvoie (ok, reponse)."""
+        ex = self.bot.exchange
+        try:
+            r = ex.update_leverage(int(want), it["ticker"], is_cross=not it["ticker"].startswith("xyz:"))
+        except Exception as e:
+            return False, f"{type(e).__name__}: {e}"
+        if isinstance(r, dict) and r.get("status") not in (None, "ok"):
+            return False, str(r.get("response") or r)[:200]
+        return True, "ok"
 
     def sync_leverage(self, force=False):
         """v4.413 — le levier REEL de chaque position manuelle live (lu sur Hyperliquid) fait foi : s il differe de celui
@@ -1364,8 +1551,39 @@ class ManualTrading:
             if real <= 0 or real == it.get("leverage"):
                 continue
             old = it.get("leverage")
+            want = it.get("leverage_requested") or old
+            # 1) on essaie d abord de remettre le levier VOULU sur Hyperliquid (une fois par trade, ou a la demande)
+            why = None
+            if real != want and (force or not it.get("lev_enforce_tried")):
+                it["lev_enforce_tried"] = True
+                ok, resp = self._enforce_leverage(it, want)
+                if ok:
+                    try:
+                        time.sleep(0.8)
+                        ex2 = be.fetch_exchange_positions(self.bot.info, self._wallet(), [it["ticker"]]) or {}
+                        real2 = int(float((ex2.get(it["ticker"]) or {}).get("leverage") or 0))
+                    except Exception:
+                        real2 = 0
+                    if real2 == want:
+                        it["leverage"] = want
+                        it.pop("leverage_note", None)
+                        self._log(f"#{it['id']} {it['ticker']} : levier x{want} remis sur Hyperliquid", "signal")
+                        self._save(it)
+                        n += 1
+                        continue
+                    real = real2 or real
+                    why = f"Hyperliquid accepte la demande x{want} mais applique x{real}"
+                else:
+                    why = f"Hyperliquid refuse x{want} : {resp}"
+                    mx = self._asset_max_leverage(it["ticker"])
+                    if mx and mx < want and mx != real:       # repli : levier maximal autorise pour cet actif
+                        ok2, _ = self._enforce_leverage(it, mx)
+                        if ok2:
+                            real = mx
+                            why += f" — levier ramené au maximum de l'actif (x{mx})"
+                self._log(f"#{it['id']} {it['ticker']} : {why}", "warn")
             it.setdefault("leverage_requested", old)
-            it["leverage_note"] = f"levier suivi x{old} corrigé en x{real} d'après Hyperliquid"
+            it["leverage_note"] = (why + " — " if why else "") + f"levier suivi x{old} corrigé en x{real} d'après Hyperliquid"
             it["leverage"] = real
             n += 1
             self._log(f"#{it['id']} {it['ticker']} : levier reel Hyperliquid x{real} (suivi x{old}) — suivi aligne", "warn")
@@ -1386,7 +1604,7 @@ class ManualTrading:
         self._recon_exit_ts = time.time()
         fixed = 0
         try:
-            rows = db.manual_history(200)
+            rows = db.manual_history(200, "live")
         except Exception:
             return 0
         done = 0
@@ -1422,6 +1640,164 @@ class ManualTrading:
                 print(f"[MANUEL] Sauvegarde correction #{r['id']} impossible : {e}")
         return fixed
 
+    def _safe_import(self):
+        try:
+            if self.bot.exchange is not None:
+                self.import_missing_from_hl(10)
+        except Exception as e:
+            print(f"[MANUEL] import Hyperliquid : {type(e).__name__}: {e}")
+
+    def import_missing_from_hl(self, days=10):
+        """v4.443 — RECONCILIATION AVEC HYPERLIQUID : les trades perp presents sur le compte (cycle ouverture -> retour a zero) mais
+        absents de l historique Live du bot sont ajoutes (source « Importé Hyperliquid »), avec frais et funding reels. Un trade
+        est considere connu si un trade du bot sur le meme actif chevauche sa periode. Positions encore ouvertes : ignorees."""
+        wallet = self._wallet()
+        if not wallet:
+            return {"imported": 0, "error": "portefeuille indisponible"}
+        now = time.time()
+        t0_ms, t1_ms = int((now - days * 86400) * 1000), int(now * 1000) + 60_000
+        fills, start = [], t0_ms
+        for _ in range(8):                                  # pagination : 2000 remplissages par appel
+            chunk = self.bot.info.user_fills_by_time(wallet, start, t1_ms) or []
+            fills += chunk
+            if len(chunk) < 2000:
+                break
+            start = max(int(f.get("time") or 0) for f in chunk) + 1
+        seen, uniq = set(), []
+        for f in fills:
+            k = (f.get("tid"), f.get("oid"), f.get("time"), f.get("coin"), f.get("sz"), f.get("px"))
+            if k not in seen:
+                seen.add(k)
+                uniq.append(f)
+        by = {}
+        for f in sorted(uniq, key=lambda x: int(x.get("time") or 0)):
+            by.setdefault(f.get("coin"), []).append(f)
+        cycles = []
+        for coin, lst in by.items():
+            cur = None
+            for f in lst:
+                sz = abs(float(f.get("sz") or 0))
+                start_pos = float(f.get("startPosition") or 0)
+                signed = sz if f.get("side") == "B" else -sz
+                end_pos = start_pos + signed
+                tol = max(1e-9, sz * 1e-6)
+                if cur is None:
+                    if abs(start_pos) > tol or not str(f.get("dir", "")).startswith("Open"):
+                        continue                              # debut du cycle hors fenetre : ignore
+                    cur = {"coin": coin, "dir": "long" if signed > 0 else "short", "fills": []}
+                cur["fills"].append(f)
+                if abs(end_pos) <= tol:
+                    cycles.append(cur)
+                    cur = None
+        known = []
+        try:
+            for r in db.manual_history(600, "live"):
+                known.append(r["data"])
+            known += [dict(i) for i in self.items.values() if i.get("mode") == "live"]
+        except Exception:
+            pass
+        ignore = set()
+        try:
+            ignore = db.hl_ignore_keys()
+        except Exception:
+            pass
+        n = 0
+        for cy in cycles:
+            fl = cy["fills"]
+            ts0 = min(int(f["time"]) for f in fl) / 1000.0
+            ts1 = max(int(f["time"]) for f in fl) / 1000.0
+            key = f"{cy['coin']}:{int(ts0 * 1000)}"
+            if key in ignore:
+                continue
+            dup = False
+            for it in known:
+                if it.get("ticker") != cy["coin"] or it.get("market", "perp") != "perp":
+                    continue
+                oa = it.get("opened_at")
+                if not oa:
+                    continue
+                ca = it.get("closed_at") or now
+                if float(oa) <= ts1 + 180 and float(ca) + 180 >= ts0:
+                    dup = True
+                    break
+            if dup:
+                continue
+            opens = [f for f in fl if str(f.get("dir", "")).startswith("Open")]
+            closes = [f for f in fl if str(f.get("dir", "")).startswith("Close")]
+            qo = sum(abs(float(f["sz"])) for f in opens) or 1e-12
+            qc = sum(abs(float(f["sz"])) for f in closes) or 1e-12
+            entry = sum(float(f["px"]) * abs(float(f["sz"])) for f in opens) / qo
+            exit_px = sum(float(f["px"]) * abs(float(f["sz"])) for f in closes) / qc
+            fees = sum(float(f.get("fee") or 0) for f in fl)
+            pnl_after_fees = sum(float(f.get("closedPnl") or 0) for f in fl)     # closedPnl Hyperliquid = deja net des frais
+            gross = pnl_after_fees + fees
+            funding = 0.0
+            try:
+                fund = [x for x in (self.bot.info.user_funding_history(wallet, int(ts0 * 1000) - 5_000, int(ts1 * 1000) + 180_000) or [])
+                        if (x.get("delta") or {}).get("coin") == cy["coin"]]
+                funding = sum(float((x.get("delta") or {}).get("usdc") or 0) for x in fund)
+            except Exception:
+                pass
+            data = {"mode": "live", "market": "perp", "ticker": cy["coin"], "direction": cy["dir"], "strategy_source": "hl_import",
+                    "leverage": None, "qty": qo, "entry_price": entry, "exit_price": exit_px, "notional_usd": qo * entry,
+                    "opened_at": ts0, "created_at": ts0, "closed_at": ts1, "pnl": gross, "fees_est": fees,
+                    "reason": "IMPORTÉ DEPUIS HYPERLIQUID (trade absent du bot)", "exit_source": "hyperliquid", "entry_verified": True,
+                    "real_costs": {"fees": round(fees, 5), "funding": round(funding, 5), "n_fills": len(fl),
+                                   "net": round(gross - fees + funding, 5), "ts": now},
+                    "hl_key": key, "error": None}
+            try:
+                db.manual_insert("closed", data)
+                known.append(data)
+                n += 1
+                self._log(f"Importé depuis Hyperliquid : {cy['coin']} {cy['dir']} {entry:.6g} → {exit_px:.6g} | PnL {gross:+.2f} $", "info")
+            except Exception as e:
+                print(f"[MANUEL] import Hyperliquid {key} impossible : {e}")
+        return {"imported": n, "cycles": len(cycles), "fills": len(uniq)}
+
+    def reconcile_real_costs(self, max_age_days=30, limit=6):
+        """v4.441 — FRAIS ET FUNDING REELS des trades LIVE perp fermes : somme des frais de tous les remplissages Hyperliquid du trade
+        (ouverture, partiels, cloture) et du funding paye / recu pendant la detention. Net reel = PnL - frais + funding.
+        Appel espace (toutes les 2 min au plus), quelques trades a la fois, 3 essais par trade."""
+        if time.time() - getattr(self, "_real_costs_ts", 0) < 120:
+            return 0
+        self._real_costs_ts = time.time()
+        wallet = self._wallet()
+        if not wallet:
+            return 0
+        try:
+            rows = db.manual_history(300, "live")
+        except Exception:
+            return 0
+        done = 0
+        for r in rows:
+            it = r["data"]
+            if (r["status"] != "closed" or it.get("mode") != "live" or it.get("market") != "perp" or not it.get("closed_at")
+                    or it.get("real_costs") or int(it.get("real_costs_tries") or 0) >= 3
+                    or time.time() - it["closed_at"] > max_age_days * 86400 or time.time() - it["closed_at"] < 150):
+                continue
+            if done >= limit:
+                break
+            done += 1
+            opened = float(it.get("opened_at") or it.get("created_at") or it["closed_at"] - 86400)
+            t0, t1 = int(opened * 1000) - 5_000, int(it["closed_at"] * 1000) + 180_000
+            try:
+                fills = [f for f in (self.bot.info.user_fills_by_time(wallet, t0, t1) or []) if f.get("coin") == it["ticker"]]
+                fund = [x for x in (self.bot.info.user_funding_history(wallet, t0, t1) or []) if (x.get("delta") or {}).get("coin") == it["ticker"]]
+            except Exception as e:
+                print(f"[MANUEL] couts reels #{r['id']} : {type(e).__name__}: {e}")
+                continue
+            it["real_costs_tries"] = int(it.get("real_costs_tries") or 0) + 1
+            if fills:
+                fees = sum(float(f.get("fee") or 0) for f in fills)
+                funding = sum(float((x.get("delta") or {}).get("usdc") or 0) for x in fund)
+                it["real_costs"] = {"fees": round(fees, 5), "funding": round(funding, 5), "n_fills": len(fills),
+                                    "net": round(float(it.get("pnl") or 0) - fees + funding, 5), "ts": time.time()}
+            try:
+                db.manual_update(r["id"], "closed", {k: v for k, v in it.items() if k not in ("id", "status")})
+            except Exception as e:
+                print(f"[MANUEL] sauvegarde couts reels #{r['id']} impossible : {e}")
+        return done
+
     def _partial_close(self, item, price):
         """v4.404 : TP1 atteint -> cloture partielle au marche, puis SL au seuil de rentabilite (option)."""
         if item["id"] in self._busy:
@@ -1447,6 +1823,14 @@ class ManualTrading:
             sz = be.format_size_hl(qty_part, perp_map.get(item["ticker"], 4))
             if not sz or sz <= 0:
                 raise ManualError("taille de cloture partielle nulle")
+            # v4.420 : Hyperliquid refuse tout ordre < 10 $ (meme reduce-only) : TP1 abandonne proprement, le TP2 continue
+            ref_px = price or item.get("last_price") or entry
+            if sz * ref_px < 10.0 or (item["qty"] - sz) * ref_px < 10.0:
+                item["tp1_done"], item["tp1_skipped"], item["error"] = True, True, None
+                self._save(item)
+                self._log(f"#{item['id']} {item['ticker']} : TP1 ignore — cloture partielle de {sz * ref_px:.2f} $ (reste {(item['qty'] - sz) * ref_px:.2f} $) "
+                          f"sous le minimum Hyperliquid de 10 $ — la position continue vers le TP2", "warn")
+                return
             result = self.bot.exchange.market_close(item["ticker"], sz)
             status = be._order_first_status(result) if result else None
             if not (status and "filled" in status):
@@ -1473,6 +1857,108 @@ class ManualTrading:
         self._log(f"#{item['id']} {item['ticker']} TP1 atteint @ {exit_price:.6g} ({source}) : {item['tp1_close_pct']:.0f} % cloture, PnL partiel {pnl_part:+.2f} $"
                   + be_txt + " — le reste continue vers le TP2", "win")
 
+    # ───────────── v4.458 : ajouter a une position ouverte / la reduire (paper + live) ─────────────
+    def resize(self, item_id, action, notional_usd=None, pct=None, confirm_live=False):
+        """Ajoute (action="add", notionnel en $) ou retire (action="reduce", notionnel en $ ou pct de la position) de la taille
+        d une position OUVERTE. Live : ordre au marche reel sur Hyperliquid ; le SL natif est renvoye a la nouvelle taille.
+        Add : le prix d entree devient la moyenne ; SL, objectif et reglages gardent leurs PRIX. Reduce : meme logique que le TP1."""
+        item = self.items.get(item_id)
+        if not item or item.get("status") != "open":
+            raise ManualError("Position ouverte introuvable.")
+        if action not in ("add", "reduce"):
+            raise ManualError("Action invalide (add ou reduce).")
+        if item["mode"] == "live" and not confirm_live:
+            raise ManualError("Trade REEL : confirmation requise.")
+        if item["mode"] == "live" and (item["market"] != "perp" or self.bot.exchange is None):
+            raise ManualError("Ajout / reduction live disponible pour les perpetuels uniquement.")
+        if item["id"] in self._busy:
+            raise ManualError("Une opération est déjà en cours sur cette position, réessayez dans quelques secondes.")
+        self._busy.add(item["id"])
+        try:
+            return self._resize_impl(item, action, notional_usd, pct)
+        finally:
+            self._busy.discard(item["id"])
+
+    def _resize_impl(self, item, action, notional_usd, pct):
+        sign = 1 if item["direction"] == "long" else -1
+        price = self.price(item["ticker"], item["market"]) or item.get("last_price")
+        if not price:
+            raise ManualError("Prix indisponible.")
+        entry, qty0, live = item["entry_price"], item["qty"], item["mode"] == "live"
+        if action == "reduce":
+            if pct:
+                qty_part = qty0 * float(pct) / 100
+            elif notional_usd:
+                qty_part = float(notional_usd) / price
+            else:
+                raise ManualError("Indiquez un montant ($) ou un pourcentage à retirer.")
+            if qty_part <= 0:
+                raise ManualError("Montant à retirer invalide.")
+            if qty_part >= qty0 * 0.995:
+                raise ManualError("Cela revient à tout fermer : utilisez « Clôturer ».")
+            exit_price, source = price, "simulation"
+            if live:
+                perp_map, _ = be._get_sz_decimals_map(self.bot.info)
+                sz = be.format_size_hl(qty_part, perp_map.get(item["ticker"], 4))
+                if not sz or sz <= 0:
+                    raise ManualError("Taille à retirer nulle.")
+                if sz * price < 10.0 or (qty0 - sz) * price < 10.0:
+                    raise ManualError(f"Hyperliquid refuse les ordres < 10 $ : retirer {sz * price:.2f} $ laisserait {(qty0 - sz) * price:.2f} $. Choisissez une autre taille ou clôturez.")
+                result = self.bot.exchange.market_close(item["ticker"], sz)
+                status = be._order_first_status(result) if result else None
+                if not (status and "filled" in status):
+                    raise ManualError(f"Ordre non exécuté : {str(result)[:150]}")
+                exit_price, source = float(status["filled"]["avgPx"]), "hyperliquid"
+                qty_part = float(status["filled"].get("totalSz") or sz)
+            pnl_part = qty_part * (exit_price - entry) * sign
+            item["realized_pnl"] = float(item.get("realized_pnl") or 0) + pnl_part
+            item["realized_fees"] = float(item.get("realized_fees") or 0) + qty_part * entry * FEE_ROUND_TRIP
+            item["qty"] = max(qty0 - qty_part, 0.0)
+            item["notional_usd"] = item["qty"] * entry
+            msg = (f"#{item['id']} {item['ticker']} : position RÉDUITE de {qty_part * exit_price:.2f} $ @ {exit_price:.6g} ({source}), PnL encaissé {pnl_part:+.2f} $ "
+                   f"— reste {item['notional_usd']:.2f} $")
+            hist = {"a": "reduce", "qty": qty_part, "px": exit_price}
+        else:
+            add_usd = float(notional_usd or 0)
+            if add_usd <= 0:
+                raise ManualError("Indiquez le montant à ajouter (notionnel en $).")
+            fill, new_qty = price, qty0 + add_usd / price
+            new_entry = (qty0 * entry + (add_usd / price) * price) / new_qty
+            if live:
+                lev = max(int(item.get("leverage") or 1), 1)
+                ok, err, fill_px = be.place_order(self.bot.exchange, item["ticker"], item["direction"] == "long", add_usd / lev, price, self.cfg,
+                                                  sl_price=None, tp_price=None, leverage=lev, trade_uid=None)
+                if not ok:
+                    raise ManualError(err or "Ordre refusé par Hyperliquid.")
+                ep = None
+                for _ in range(4):
+                    ep = (be.fetch_exchange_positions(self.bot.info, self._wallet(), [item["ticker"]]) or {}).get(item["ticker"])
+                    if ep and abs(ep["szi"]) > qty0 * 1.0001:
+                        break
+                    time.sleep(0.7)
+                if not ep or ep["szi"] == 0:
+                    raise ManualError("Ordre accepté mais position introuvable sur Hyperliquid : vérifiez sur Hyperliquid.")
+                new_qty, new_entry = abs(ep["szi"]), float(ep.get("entry") or new_entry)
+                fill = fill_px or price
+            # le plus haut / plus bas deja atteints sont reexprimes par rapport a la nouvelle entree moyenne
+            for k, fn in (("peak_pct", max), ("trough_pct", min)):
+                if item.get(k) is not None:
+                    px_k = entry * (1 + sign * float(item[k]) / 100)
+                    item[k] = fn(0.0, sign * (px_k - new_entry) / new_entry * 100)
+            item["entry_price"], item["qty"] = new_entry, new_qty
+            item["notional_usd"] = new_qty * new_entry
+            msg = (f"#{item['id']} {item['ticker']} : position AGRANDIE de {add_usd:.2f} $ @ {fill:.6g} — nouvelle taille {item['notional_usd']:.2f} $, "
+                   f"entrée moyenne {new_entry:.6g} (SL {item['sl_price']:.6g} et objectif inchangés)")
+            hist = {"a": "add", "qty": new_qty - qty0, "px": fill}
+        hist["ts"] = time.time()
+        item.setdefault("resizes", []).append(hist)
+        item["error"] = None
+        item["lock_pushed"] = None
+        self._save(item)
+        self._maybe_push_sl(item, item["sl_price"])      # live : le SL natif doit couvrir la nouvelle taille
+        self._log(msg, "signal")
+        return self.public(item)
+
     def _cancel_native_orders(self, ticker):
         try:
             sl_oids, tp_oids = be._get_open_orders_by_type(self.bot.info, self._wallet(), ticker)
@@ -1488,6 +1974,16 @@ class ManualTrading:
             item = self.items.get(item_id)
             if not item:
                 raise ManualError("Element introuvable.")
+            if "be_arm_pct" in changes or "be_lock_pct" in changes:      # v4.455 : stop au seuil de rentabilite (reglages d un mode appliques)
+                if "be_arm_pct" in changes:
+                    _v = changes.pop("be_arm_pct")
+                    item["be_arm_pct"] = float(_v) if _v else None
+                    item["be_done"] = False
+                if "be_lock_pct" in changes:
+                    _v = changes.pop("be_lock_pct")
+                    item["be_lock_pct"] = float(_v) if _v else 0.1
+                if item["status"] != "scheduled":
+                    self._save(item)
             if item["status"] == "scheduled":
                 # v4.400 : un ordre programme est entierement modifiable (memes regles qu a la creation)
                 p = dict(item)
@@ -1519,6 +2015,7 @@ class ManualTrading:
                     raise ManualError("Le stop loss doit etre compris entre 0,05 % et 50 % du prix d entree.")
                 if not 1 <= p["leverage"] <= int(self.cfg.get("MANUAL_MAX_LEVERAGE", 20)):
                     raise ManualError(f"Levier hors limites (1 a {self.cfg.get('MANUAL_MAX_LEVERAGE', 20)}).")
+                self._check_leverage_cap(item["ticker"], item["market"], p["leverage"])
                 if p["notional_usd"] <= 0:
                     raise ManualError("Taille invalide.")
                 if new_mode == "live" and p["notional_usd"] < 10:
@@ -1543,9 +2040,17 @@ class ManualTrading:
                         raise ManualError("Laisser courir : le gain verrouille doit etre inferieur au TP (en %) et le suiveur compris entre 0,05 et 50 %.")
                     p["tp_run_lock_pct"], p["tp_run_trail_pct"] = lk, tr_
                 new_ex = changes.get("execution") or item["execution"]
-                if new_ex not in ("price_above", "price_below", "time"):
+                if new_ex not in ("price_above", "price_below", "time", "bounce_up", "bounce_down"):
                     raise ManualError("Type de declenchement invalide.")
-                if new_ex in ("price_above", "price_below"):
+                if new_ex in ("bounce_up", "bounce_down"):
+                    try:
+                        cf = float(changes.get("confirm_pct") if changes.get("confirm_pct") not in (None, "") else (item.get("confirm_pct") or 0.3))
+                    except (TypeError, ValueError):
+                        raise ManualError("Confirmation du rebond invalide.")
+                    if not 0.05 <= cf <= 10:
+                        raise ManualError("Confirmation du rebond : entre 0,05 % et 10 %.")
+                    p["confirm_pct"] = cf
+                if new_ex in ("price_above", "price_below", "bounce_up", "bounce_down"):
                     try:
                         _tp_ = float(p.get("trigger_price") or 0)
                     except (TypeError, ValueError):
@@ -1562,6 +2067,10 @@ class ManualTrading:
                 for k in ("sl_pct", "tp_pct", "ttp_arm_pct", "ttp_trail_pct", "notional_usd", "leverage", "tp_run",
                           "tp_run_lock_pct", "tp_run_trail_pct", "trigger_price", "trigger_time", "tp1_pct", "tp1_close_pct", "tp1_be"):
                     item[k] = p.get(k)
+                if new_ex in ("bounce_up", "bounce_down"):
+                    item["confirm_pct"] = p["confirm_pct"]
+                if new_ex != item["execution"] or "trigger_price" in changes:
+                    item["bounce_ext"] = None           # le suivi du point bas / haut repart de zero
                 item["execution"] = new_ex
                 if "require_valid" in changes and changes["require_valid"] is not None:
                     item["require_valid"] = bool(changes["require_valid"])
@@ -1573,6 +2082,14 @@ class ManualTrading:
                         item["strategy_source"] = "libre"
                     item["require_valid"] = False
                 item["mode"] = new_mode
+                ss = changes.get("strategy_source")      # v4.487 : changer le type d un ordre programme
+                if ss and ss != item.get("strategy_source"):
+                    if ss not in FREE_LIKE:
+                        raise ManualError("Type invalide : Ordre libre, Swing Support ou Scalp.")
+                    old_ss = item.get("strategy_source")
+                    item["strategy_source"] = ss
+                    item["require_valid"] = False
+                    self._log(f"Ordre programme #{item['id']} {item['ticker']} : type {STRATEGY_LABELS.get(old_ss, old_ss)} → {STRATEGY_LABELS.get(ss, ss)}", "info")
                 if changes.get("expiry_hours"):
                     h = float(changes["expiry_hours"])
                     if not 0.1 <= h <= 24 * 30:
@@ -1670,6 +2187,62 @@ class ManualTrading:
             self._finish_order(item, "cancelled", "annule par l utilisateur")
             return {"ok": True}
 
+    def _fire_warnings(self, item):
+        """v4.668 : liste (sans rien lever) des conditions de validite de l ordre qui ne sont PAS remplies a cet instant (opportunite, zone, tendance BTC, conditions de tendance)."""
+        w = []
+        if item.get("require_valid", True) and item.get("strategy_source") not in FREE_LIKE and not self.get_opportunity(item["strategy_source"], item["ticker"], item["direction"]):
+            w.append("L opportunite de cette strategie n est plus valable.")
+        if item.get("zone_order"):
+            _ok, _why = self.zones.still_valid(item)
+            if not _ok:
+                w.append(f"Ordre sur zone non valable : {_why}.")
+        if item.get("trend_entry"):
+            try:
+                self._check_trend_entry(item["ticker"], item["trend_entry"])
+            except ManualError as e:
+                w.append(f"Condition de tendance non remplie : {e}.")
+        if item.get("trend_exit"):
+            try:
+                self._check_trend_exit_not_immediate(item["ticker"], item["direction"], item["trend_exit"])
+            except ManualError as e:
+                w.append(f"{e}.")
+        return w
+
+    def fire_now(self, item_id, force=False, check_only=False):
+        """v4.666 : DECLENCHER UN ORDRE PROGRAMME MAINTENANT, au prix du moment, sans attendre son niveau / son heure / son rebond. Action volontaire de l utilisateur.
+        v4.668 : l ordre MANUEL passe AU-DESSUS des regles : les conditions de validite (opportunite, zone, tendance de BTC, conditions de tendance) ne BLOQUENT plus ;
+        elles sont renvoyees en AVERTISSEMENTS. check_only=True : renvoie seulement les avertissements (rien n est declenche). Sans force, s il y a des avertissements :
+        {"ok": False, "confirm": True, "warnings": [...]} et rien n est declenche ; avec force=True (apres confirmation de l utilisateur) l ordre part, les avertissements
+        sont notes dans son motif. Retourne {"ok": True} ; l ouverture suit dans un thread."""
+        with self.lock:
+            item = self.items.get(item_id)
+            if not item or item.get("status") != "scheduled":
+                raise ManualError("Ordre programme introuvable (deja execute, annule ou expire ?).")
+            if item_id in self._fire_busy:
+                raise ManualError("Cet ordre est deja en cours de declenchement.")
+            if self.price(item["ticker"], item["market"]) is None:
+                raise ManualError("Prix actuel indisponible : declenchement impossible pour l instant.")
+            if not check_only:
+                self._fire_busy.add(item_id)
+        try:
+            warns = self._fire_warnings(item)
+            if check_only:
+                return {"ok": True, "warnings": warns}
+            if warns and not force:
+                self._fire_busy.discard(item_id)
+                return {"ok": False, "confirm": True, "warnings": warns}
+        except Exception:
+            self._fire_busy.discard(item_id)
+            raise
+        if warns:
+            item["reasons"] = list(item.get("reasons") or []) + ["✋ Declenche MANUELLEMENT malgre : " + " ".join(warns)]
+            item["force_fire"] = warns
+            self._save(item)
+        self._log(f"Ordre programme #{item['id']} {item['ticker']} : declenche MANUELLEMENT au prix actuel ({self._trigger_text(item)} court-circuite)"
+                  + (f", FORCE malgre : {' '.join(warns)}" if warns else "") + " — ouverture", "signal")
+        threading.Thread(target=self._fire, args=(item, True), daemon=True).start()
+        return {"ok": True}
+
     def _finish_order(self, item, status, why):
         item["status"], item["reason"] = status, why
         item["closed_at"] = time.time()
@@ -1692,10 +2265,31 @@ class ManualTrading:
                 print(f"[MANUEL] Erreur suivi #{item.get('id')} : {type(e).__name__}: {e}")
 
     def on_cycle(self):
+        try:
+            self.scalp.on_cycle()      # v4.421
+        except Exception as e:
+            print(f"[SCALP] cycle ignore : {type(e).__name__}: {e}")
+        try:
+            self.zones.on_cycle()      # v4.517
+        except Exception as e:
+            print(f"[ZONES] cycle ignore : {type(e).__name__}: {e}")
+        try:
+            self.testana.on_cycle()      # v4.660 : demarre (une fois) le fil « Test Analyse Actifs »
+        except Exception as e:
+            print(f"[TEST-ANA] cycle ignore : {type(e).__name__}: {e}")
+        try:
+            self.cassure.on_cycle()      # v4.667 : demarre (une fois) le fil « Cassure de zone »
+        except Exception as e:
+            print(f"[CASSURE] cycle ignore : {type(e).__name__}: {e}")
         if not self.bot._is_ws_healthy():
             self.on_tick()
         if time.time() - getattr(self, "_recon_exit_ts", 0) >= 3600:
             threading.Thread(target=lambda: self.reconcile_exit_sources(), daemon=True).start()
+        if time.time() - getattr(self, "_real_costs_ts", 0) >= 120:
+            threading.Thread(target=self.reconcile_real_costs, daemon=True).start()
+        if time.time() - getattr(self, "_hl_import_ts", 0) >= 900:      # v4.443 : trades Hyperliquid absents du bot (toutes les 15 min)
+            self._hl_import_ts = time.time()
+            threading.Thread(target=lambda: self._safe_import(), daemon=True).start()
         if time.time() - getattr(self, "_lev_sync_ts", 0) >= 300:
             self._lev_sync_ts = time.time()
             threading.Thread(target=self.sync_leverage, daemon=True).start()
@@ -1713,38 +2307,151 @@ class ManualTrading:
         if price is None:
             return
         ex = item["execution"]
-        fire = ((ex == "price_above" and price >= item["trigger_price"])
-                or (ex == "price_below" and price <= item["trigger_price"])
-                or (ex == "time" and time.time() >= item["trigger_time"]))
+        if ex in ("bounce_up", "bounce_down"):
+            fire = self._bounce_step(item, price)
+            if not fire:
+                return
+        else:
+            fire = ((ex == "price_above" and price >= item["trigger_price"])
+                    or (ex == "price_below" and price <= item["trigger_price"])
+                    or (ex == "time" and time.time() >= item["trigger_time"]))
         if not fire:
             return
         if (item.get("require_valid", True) and item.get("strategy_source") not in FREE_LIKE
                 and not self.get_opportunity(item["strategy_source"], item["ticker"], item["direction"])):
             self._finish_order(item, "cancelled", "declenche mais l opportunite n est plus valable — ordre annule")
             return
+        if item.get("zone_order"):      # v4.517 : dernier controle (zone cassee / tendance retournee) juste avant l ouverture
+            _ok, _why = self.zones.still_valid(item)
+            if not _ok:
+                self._finish_order(item, "cancelled", f"declenche mais ordre sur zone annule : {_why}")
+                return
         self._log(f"Ordre programme #{item['id']} declenche ({self._trigger_text(item)}) — ouverture", "signal")
         self._fire_busy.add(item["id"])
         threading.Thread(target=self._fire, args=(item,), daemon=True).start()
 
-    def _fire(self, item):
+    def _bounce_step(self, item, price):
+        """v4.419 — REBOND / REPLI CONFIRME. bounce_up : une fois le niveau atteint (prix <= niveau), on suit le point
+        bas ; l ordre part quand le prix a remonte de confirm_pct depuis ce point bas (donc pas pendant la chute).
+        bounce_down : symetrique (prix >= niveau, point haut, recul de confirm_pct). Etat persiste (survit au redemarrage)."""
+        up = item["execution"] == "bounce_up"
+        cf = float(item.get("confirm_pct") or 0.3) / 100.0
+        ext = item.get("bounce_ext")
+        if ext is None:
+            if (price <= item["trigger_price"]) if up else (price >= item["trigger_price"]):
+                item["bounce_ext"], item["bounce_saved_ts"] = price, time.time()
+                self._log(f"Ordre programme #{item['id']} {item['ticker']} : niveau {item['trigger_price']:.6g} atteint — arme, on attend "
+                          f"{'le rebond' if up else 'le recul'} de {cf * 100:g} %", "signal")
+                self._save(item)
+            return False
+        moved = (price < ext) if up else (price > ext)
+        if moved:
+            item["bounce_ext"] = ext = price
+            if time.time() - item.get("bounce_saved_ts", 0) > 60:
+                item["bounce_saved_ts"] = time.time()
+                self._save(item)
+            return False
+        return (price >= ext * (1 + cf)) if up else (price <= ext * (1 - cf))
+
+    def _promote(self, item):
+        """v4.562 : numero de trade donne a l ouverture effective seulement. Un ordre annule / expire n a jamais eu de numero de trade."""
+        old = item["id"]
+        if old >= 0:
+            return
+        data = {k: v for k, v in item.items() if k not in ("id", "status")}
+        with self.lock:
+            new = db.manual_promote(old, "opening", data)
+            self.items.pop(old, None)
+            item["id"], item["status"] = new, "opening"
+            self.items[new] = item
+        self._fire_busy.discard(old)
+        self._log(f"Ordre programme {self._lbl(old)} {item['ticker']} : declenche -> trade #{new}", "signal")      # « P3 » = repere provisoire
+
+    @staticmethod
+    def _lbl(i):
+        return f"#{i}" if i >= 0 else f"P{-i}"
+
+    def _fire(self, item, checked=False):
         """v4.343 — declenchement : controle de tendance H4 (si demande) puis ouverture. Execute dans un
-        thread : la lecture des bougies peut prendre une seconde, ce qui ne doit pas bloquer les prix."""
+        thread : la lecture des bougies peut prendre une seconde, ce qui ne doit pas bloquer les prix.
+        v4.666 : checked=True = declenchement manuel, conditions deja verifiees par fire_now."""
         try:
-            if item.get("trend_entry"):
+            if item.get("trend_entry") and not checked:
                 try:
                     self._check_trend_entry(item["ticker"], item["trend_entry"])
                 except ManualError as e:
                     self._finish_order(item, "cancelled", f"declenche mais condition de tendance non remplie : {e}")
                     return
-            if item.get("trend_exit"):
+            if item.get("trend_exit") and not checked:
                 try:
                     self._check_trend_exit_not_immediate(item["ticker"], item["direction"], item["trend_exit"])
                 except ManualError as e:
                     self._finish_order(item, "cancelled", f"declenche mais {e}")
                     return
+            self._promote(item)      # v4.562 : l ordre devient un trade -> il recoit son numero maintenant
             self._open(item)
         finally:
             self._fire_busy.discard(item["id"])
+
+    def _soft_stop_reason(self, item, price, sign):
+        """v4.490 : STOP SUR CLOTURE 5 min (paper et live). Le stop « mou » (sl_soft_pct) ne ferme que si la derniere bougie 5 min CLOTUREE
+        (ouverte apres l entree) a cloture au-dela ET que le prix y est encore, tant que la pente 1 h reste dans le sens du trade ;
+        si la pente s est retournee, le stop mou agit au prix. Le stop de secours (sl_price, natif sur Hyperliquid en live) reste pose plus loin.
+        Retourne le motif de sortie ou None."""
+        try:
+            if not item.get("sl_close") or item.get("be_done") or item.get("lock_active") or item.get("tp1_done") or item.get("tp_run_armed"):
+                return None
+            ep, sp = float(item.get("entry_price") or 0), float(item.get("sl_soft_pct") or 0)
+            if ep <= 0 or sp <= 0:
+                return None
+            soft = ep * (1 - sign * sp / 100.0)
+            if not ((sign > 0 and price <= soft) or (sign < 0 and price >= soft)):
+                return None
+            cache = getattr(self, "_ti_cache", None)
+            if cache is None:
+                cache = self._ti_cache = {}
+            ts_, ok = cache.get(item["ticker"], (0, None))
+            if time.time() - ts_ > 60:
+                c1h = self.bot._mtf_candles(item["ticker"], "1h", 60, cache_only=True) or []
+                pa = mtf_a.slope_features(c1h).get("pente_atr") if len(c1h) >= 40 else None
+                ok = bool(pa is not None and sign * pa > 0)
+                cache[item["ticker"]] = (time.time(), ok)
+            if not ok:
+                return "STOP LOSS (manuel)"            # pente retournee (ou inconnue) : le stop agit au prix
+            cs = self.bot._mtf_candles(item["ticker"], "5m", 4, cache_only=True) or []
+            now_ms = time.time() * 1000
+            opened = float(item.get("opened_at") or item.get("created_at") or 0) * 1000
+            closed = next((c for c in reversed(cs) if c["t"] + 300000 <= now_ms and c["t"] >= opened), None)
+            if closed is None:
+                return None
+            cc = float(closed["c"])
+            if (sign > 0 and cc <= soft) or (sign < 0 and cc >= soft):
+                return "STOP SUR CLOTURE 5 min (manuel)"
+        except Exception:
+            return None
+        return None
+
+    _FICHE_LOCK = threading.Lock()
+    _FICHE_LAST = [0.0]
+
+    def _fiche_record(self, item):
+        """v4.653 — OBSERVATION SEULE : calcule la fiche actif (api.fiche_pour_trade, cache 60 s) et la range dans item["fiche"]. Un appel toutes les 4 s au plus (limite de debit)."""
+        try:
+            import sys as _sys
+            fn = getattr(_sys.modules.get("api"), "fiche_pour_trade", None)
+            if fn is None:
+                return
+            with self._FICHE_LOCK:
+                wait = 4.0 - (time.time() - self._FICHE_LAST[0])
+                if wait > 0:
+                    time.sleep(wait)
+                self._FICHE_LAST[0] = time.time()
+                r = fn(item.get("ticker"), item.get("direction"))
+            if r and r.get("c"):
+                r["d"] = int(time.time() - float(item.get("opened_at") or time.time()))      # secondes entre l ouverture et la mesure
+                item["fiche"] = r
+        except Exception:
+            pass
 
     def _manage(self, item):
         if item["id"] in self._busy:
@@ -1757,10 +2464,91 @@ class ManualTrading:
         move = sign * (price - item["entry_price"]) / item["entry_price"] * 100
         if move > item.get("peak_pct", 0):
             item["peak_pct"] = move
+        if move < item.get("trough_pct", 0):                      # v4.457 : creux (plus bas) suivi pour TOUS les trades
+            item["trough_pct"] = move
+        # v4.619 — OBSERVATION SEULE (aucun effet sur la position) : un ordre sur zone qui a touche +0,42 % puis revient a -0,42 % est marque (valeur du retour) ; le resultat final se lit dans l historique.
+        if item.get("zone_order") and item.get("rv042") is None and item["peak_pct"] >= 0.42 and move <= -0.42:
+            item["rv042"] = round(move, 3)
+            item["rv042_peak"] = round(item["peak_pct"], 3)
+            item["rv042_min"] = round((time.time() - float(item.get("opened_at") or time.time())) / 60, 1)
+        for _lvl, _key in ((0.5, "stress5"), (1.0, "stress10")):      # v4.640 — OBSERVATION SEULE (aucun effet) : etat du marche la 1re fois que le trade passe a -0,5 % puis -1 % contre nous
+            if move <= -_lvl and _key not in item:
+                try:
+                    _mc = getattr(scalp_crypto, "micro_ctx", None)
+                    _mi = _mc.build(self.bot, item["ticker"], price=price, with_l2=False, cache_only=True) if _mc is not None else None
+                except Exception:
+                    _mi = None
+                item[_key] = {"min": round((time.time() - float(item.get("opened_at") or time.time())) / 60, 1), "move": round(move, 3),
+                              "peak": round(float(item.get("peak_pct", 0)), 3), "mi": _mi}
+        if item.get("zone_order") and item.get("mode") != "live":      # v4.644 — OBSERVATION SEULE : trade Auto zone qui croise un trade BTC Auto zone de sens opposé (ex. TAO long pendant BTC short)
+            try:
+                _bx = item.get("btc_cross")
+                if _bx is None and item.get("ticker") != "BTC":
+                    for _o in list(self.items.values()):
+                        if (_o is not item and _o.get("ticker") == "BTC" and _o.get("zone_order") and _o.get("mode") != "live"
+                                and _o.get("status") == "open" and _o.get("direction") != item.get("direction")):
+                            _bx = item["btc_cross"] = {"min": round((time.time() - float(item.get("opened_at") or time.time())) / 60, 1), "move": round(move, 3),
+                                                       "peak": round(float(item.get("peak_pct", 0)), 3), "btc_id": _o.get("id"), "btc_dir": _o.get("direction"),
+                                                       "btc_move": round(float(_o.get("last_move", 0) or 0), 3), "worst": round(move, 3), "m1": None}
+                            break
+                if _bx:
+                    _bx["worst"] = round(min(float(_bx.get("worst", move)), move), 3)      # pire point depuis le croisement
+                    if _bx.get("m1") is None and move <= -1.0:
+                        _bx["m1"] = round((time.time() - float(item.get("opened_at") or time.time())) / 60, 1)      # minutes depuis l ouverture au 1er passage a -1 %
+            except Exception:
+                pass
+        if item.get("mode") != "live" and "fiche" not in item:      # v4.653 — OBSERVATION SEULE : couleur de la FICHE ACTIF (long / short) au moment de l ouverture, pour mesurer le taux de reussite reel par couleur
+            try:
+                _age = time.time() - float(item.get("opened_at") or time.time())
+                _pend = float(item.get("_fiche_pend") or 0)
+                if _age > 900:
+                    item["fiche"] = {"c": None, "err": "ouverture trop ancienne"}
+                elif (time.time() - _pend > 120) and int(item.get("_fiche_try") or 0) < 3:
+                    item["_fiche_pend"] = time.time()
+                    item["_fiche_try"] = int(item.get("_fiche_try") or 0) + 1
+                    threading.Thread(target=self._fiche_record, args=(item,), daemon=True).start()
+            except Exception:
+                pass
+        if item.get("scalp") or item.get("strategy_source") == "scalp_crypto":      # v4.627 — OBSERVATION SEULE (aucun effet) : gain a +2 / +5 / +10 / +15 min et heure du pic
+            _el = (time.time() - float(item.get("opened_at") or time.time())) / 60
+            _ob = item.setdefault("scalp_obs", {})
+            for _k in (2, 5, 10, 15):
+                if f"g{_k}" not in _ob and _el >= _k:
+                    _ob[f"g{_k}"] = round(move, 3)
+            if item["peak_pct"] > _ob.get("pk", -1):
+                _ob["pk"] = round(item["peak_pct"], 3)
+                _ob["pk_min"] = round(_el, 1)
+        if item.get("trend_mode"):      # v4.628 : mesure du mode tendance (aucun effet) : gain a 1/2/4/8/12/24 h, pic + heure du pic, creux + heure du creux
+            _el = (time.time() - float(item.get("opened_at") or time.time())) / 60
+            _tb = item.setdefault("trend_obs", {})
+            for _h in (1, 2, 4, 8, 12, 24):
+                if f"g{_h}h" not in _tb and _el >= _h * 60:
+                    _tb[f"g{_h}h"] = round(move, 3)
+            if item["peak_pct"] > _tb.get("pk", -1):
+                _tb["pk"] = round(item["peak_pct"], 3)
+                _tb["pk_min"] = round(_el, 1)
+            if move < _tb.get("cr", 1e9):
+                _tb["cr"] = round(move, 3)
+                _tb["cr_min"] = round(_el, 1)
+        if item.get("strategy_source") == "swing_support":      # v4.439 : stops FANTOMES (observation seule, aucun effet sur la position)
+            for _s in (2, 3):
+                if move <= -_s and f"shadow{_s}_ts" not in item:
+                    item[f"shadow{_s}_ts"] = time.time()
         reason = None
         # v4.343 — VERROU PROGRESSIF : des que le gain maximal atteint le seuil, le SL monte pour garantir
         # une part (lock_fraction) de ce gain maximal. Il ne fait que MONTER (long) / DESCENDRE (short).
         la, lf = item.get("lock_arm_pct"), item.get("lock_fraction")
+        # v4.628 — mode tendance : second palier. Une fois le pic de prix >= ZONEORD_TREND_LOCK2_ARM (4 %), le verrou garantit ZONEORD_TREND_LOCK2_FRAC (80 %) du pic
+        # au lieu de 50 %. 0 = desactive. Ne fait que monter (long) / descendre (short), comme le verrou normal.
+        if la and lf and item.get("trend_mode"):
+            _l2a, _l2f = float(self.cfg.get("ZONEORD_TREND_LOCK2_ARM", 4.0) or 0), float(self.cfg.get("ZONEORD_TREND_LOCK2_FRAC", 0.8) or 0)
+            if _l2a > 0 and _l2f > lf and item["peak_pct"] >= _l2a:
+                lf = _l2f
+                if not item.get("lock2_active"):
+                    item["lock2_active"] = True
+                    item["lock2_at_pct"] = round(item["peak_pct"], 3)
+                    self._log(f"#{item['id']} {item['ticker']} : pic +{item['peak_pct']:.2f}% — verrou du mode tendance porte a {int(_l2f * 100)} % du pic", "signal")
+                    self._save(item)
         if la and lf and item["peak_pct"] >= la:
             lock_pct = lf * item["peak_pct"]
             new_sl = item["entry_price"] * (1 + sign * lock_pct / 100)
@@ -1771,6 +2559,53 @@ class ManualTrading:
                     self._log(f"#{item['id']} {item['ticker']} : verrou du SL actif a +{item['peak_pct']:.2f}% — SL {new_sl:.6g} (garantit {lock_pct:.2f}%)", "signal")
                     self._save(item)
                 self._maybe_push_sl(item, new_sl)
+        # v4.554 — VERROU DU PIC (tous les modes, paper) : des que le gain maximal atteint PEAK_LOCK_ARM_PCT (1 %), le stop garantit PEAK_LOCK_FRACTION (80 %)
+        # de ce gain maximal. Ne fait que monter (long) / descendre (short). v4.555 : memes regles en paper et en live ; trades manuels libres (free) et importes exclus.
+        _c = self.cfg
+        _pa, _pf = float(_c.get("PEAK_LOCK_ARM_PCT", 1.0) or 0), float(_c.get("PEAK_LOCK_FRACTION", 0.8) or 0)
+        if item.get("strategy_source") == "scalp_crypto":      # v4.557 : reglages propres au Scalp (0 = memes reglages que les autres modes)
+            _pa = float(_c.get("SCALP_PEAK_LOCK_ARM_PCT", 0) or 0) or _pa
+            _pf = float(_c.get("SCALP_PEAK_LOCK_FRACTION", 0) or 0) or _pf
+        if (int(_c.get("PEAK_LOCK_ON", 1)) and _pa > 0 and _pf > 0 and item.get("strategy_source") not in ("free", "hl_import")
+                and not (item.get("trend_mode") and int(_c.get("ZONEORD_TREND_NO_PEAKLOCK", 1)))      # v4.618 : mode tendance = verrou propre (50 % dès 1,5 %), pas le verrou du pic à 80 %
+                and item["peak_pct"] >= _pa):
+            _pl = _pf * item["peak_pct"]
+            _psl = item["entry_price"] * (1 + sign * _pl / 100)
+            if (sign > 0 and _psl > item["sl_price"] and _psl < price) or (sign < 0 and _psl < item["sl_price"] and _psl > price):
+                item["sl_price"], item["pklock_sl"] = _psl, _psl
+                if not item.get("pklock_active"):
+                    item["pklock_active"] = True
+                    self._log(f"#{item['id']} {item['ticker']} : pic +{item['peak_pct']:.2f}% — verrou du pic, SL {_psl:.6g} (garantit {_pl:.2f}%)", "signal")
+                    self._save(item)
+                self._maybe_push_sl(item, _psl)
+        # v4.445 — STOP AU SEUIL DE RENTABILITE : un trade qui a deja gagne be_arm_pct ne peut plus finir en perte (SL = entree + frais)
+        _ba = item.get("be_arm_pct")
+        if _ba and not item.get("be_done") and item["peak_pct"] >= _ba:
+            _bl = item["entry_price"] * (1 + sign * float(item.get("be_lock_pct") or 0.1) / 100)
+            if (sign > 0 and _bl > item["sl_price"] and _bl < price) or (sign < 0 and _bl < item["sl_price"] and _bl > price):
+                item["sl_price"], item["be_done"] = _bl, True
+                self._log(f"#{item['id']} {item['ticker']} : +{item['peak_pct']:.2f}% atteint — SL remonte au seuil de rentabilite {_bl:.6g}", "signal")
+                self._save(item)
+                self._maybe_push_sl(item, _bl)
+            elif (sign > 0 and _bl >= price) or (sign < 0 and _bl <= price):
+                pass      # le prix est deja retombe sous le seuil : on ne place pas un stop deja franchi (le SL d origine reste)
+            else:
+                item["be_done"] = True
+
+        # v4.524 — echelle de verrous : on laisse courir tant que le prix progresse ; des qu un palier est depasse de ladder_prog_pct, le stop monte
+        # AU palier (sortie si le prix y revient). Ne fait que monter (long) / descendre (short).
+        _ld = item.get("lock_ladder")
+        if _ld:
+            _pg = float(item.get("ladder_prog_pct") or 0.03)
+            for _L in sorted(_ld):
+                if item["peak_pct"] >= _L + _pg and _L > float(item.get("ladder_lvl") or 0):
+                    _nl = item["entry_price"] * (1 + sign * _L / 100)
+                    if (sign > 0 and _nl > item["sl_price"]) or (sign < 0 and _nl < item["sl_price"]):
+                        item["sl_price"], item["ladder_lvl"] = _nl, _L
+                        self._log(f"#{item['id']} {item['ticker']} : palier +{_L:g}% depasse (pic +{item['peak_pct']:.2f}%) — SL remonte au palier {_nl:.6g}", "signal")
+                        self._save(item)
+                        self._maybe_push_sl(item, _nl)
+
         # v4.395 — LAISSER COURIR AU TP : a l objectif on ne ferme pas ; le SL monte (gain verrouille puis suit le plus haut)
         if item.get("tp_run") and item.get("tp_price"):
             _tp_hit = (sign > 0 and price >= item["tp_price"]) or (sign < 0 and price <= item["tp_price"])
@@ -1802,8 +2637,15 @@ class ManualTrading:
             item["tp1_try_ts"] = time.time()
             threading.Thread(target=self._partial_close, args=(item, price), daemon=True).start()
             return
-        if (sign > 0 and price <= item["sl_price"]) or (sign < 0 and price >= item["sl_price"]):
-            reason = ("TRAILING TAKE PROFIT (manuel)" if item.get("tp_run_armed")
+        _hit_sl = (sign > 0 and price <= item["sl_price"]) or (sign < 0 and price >= item["sl_price"])
+        _soft_reason = None if _hit_sl else self._soft_stop_reason(item, price, sign)
+        if _soft_reason:
+            reason = _soft_reason
+        elif _hit_sl:
+            reason = ("VERROU DU PIC (manuel)" if item.get("pklock_sl") and abs(item["sl_price"] - item["pklock_sl"]) <= 1e-9 * item["entry_price"]
+                      else "TRAILING TAKE PROFIT (manuel)" if item.get("tp_run_armed")
+                      else "STOP PALIER (manuel)" if float(item.get("ladder_lvl") or 0) > 0 and abs(item["sl_price"] - item["entry_price"] * (1 + sign * float(item["ladder_lvl"]) / 100)) < 1e-9 * item["entry_price"] + 1e-12
+                      else "STOP SEUIL RENTABILITE (manuel)" if item.get("be_done")
                       else "STOP DYNAMIQUE (manuel)" if item.get("lock_active")
                       else "STOP APRES TP1 (manuel)" if item.get("tp1_done") else "STOP LOSS (manuel)")
         elif item.get("tp_price") and not item.get("tp_run") and ((sign > 0 and price >= item["tp_price"]) or (sign < 0 and price <= item["tp_price"])):
@@ -1815,10 +2657,48 @@ class ManualTrading:
                 self._save(item)
             if item.get("armed") and move <= item["peak_pct"] - (item.get("ttp_trail_pct") or 0.5):
                 reason = "TRAILING TAKE PROFIT (manuel)"
+        _mh = item.get("max_hold_h")      # v4.530 : duree maximale (ordres sur zone) ; sans effet une fois le suiveur enclenche
+        if not reason and _mh and not item.get("tp_run_armed") and time.time() - float(item.get("opened_at") or time.time()) > float(_mh) * 3600:
+            if not self._arm_trail_at_hold(item, move, sign):      # v4.531 : un trade en gain n est pas coupe : il passe sur le suiveur et court tant qu il progresse
+                reason = "DUREE MAXIMALE (manuel)"
         if not reason and item.get("trend_exit"):
             reason = self._trend_exit_reason(item, price, sign)
+        # v4.609 — SORTIE D'HESITATION (ordres sur zone, paper) : un trade ouvert depuis au moins HES_MIN minutes, qui n'a jamais gagne HES_PEAK_PCT et recule d'au moins HES_DROP_PCT, est ferme.
+        # (rejeu 17 j : 189 trades, +1,65 $ ; 10 % des gagnants coupes, de gain moyen plus faible : 0,19 $ contre 0,35 $.)
+        if (not reason and item.get("zone_order") and not item.get("trend_mode") and int(self.cfg.get("ZONEORD_HES_ON", 1)) and not item.get("tp_run_armed")
+                and (time.time() - float(item.get("opened_at") or time.time())) >= float(self.cfg.get("ZONEORD_HES_MIN", 15)) * 60
+                and item["peak_pct"] < float(self.cfg.get("ZONEORD_HES_PEAK_PCT", 0.15)) and move <= -float(self.cfg.get("ZONEORD_HES_DROP_PCT", 0.15))):
+            reason = "HESITATION (manuel)"
         if reason:
             threading.Thread(target=self._close, args=(item, reason, price), daemon=True).start()
+
+    def _arm_trail_at_hold(self, item, move, sign):
+        """v4.531 — fin de la duree maximale : si le trade est en gain et dispose d un suiveur, on ne le coupe pas : le suiveur s enclenche (stop = plus haut - suiveur,
+        il ne fait que monter / descendre). Le trade court tant qu il progresse et sort des qu il recule du suiveur. Retourne True si le suiveur est enclenche."""
+        tr = float(item.get("tp_run_trail_pct") or 0)
+        if not item.get("tp_run") or tr <= 0 or move <= 0 or item.get("tp_run_armed"):
+            return False
+        pk = item["entry_price"] * (1 + sign * max(float(item.get("peak_pct") or 0), move) / 100)
+        new = pk * (1 - sign * tr / 100)
+        if (sign > 0 and new > item["sl_price"]) or (sign < 0 and new < item["sl_price"]):
+            item["sl_price"] = new
+        item["tp_run_armed"], item["tp_run_peak_px"] = True, pk
+        self._log(f"#{item['id']} {item['ticker']} : duree maximale atteinte en gain (+{move:.2f}%) — pas de fermeture, le suiveur s enclenche (SL {item['sl_price']:.6g}) : le trade court tant qu il progresse", "signal")
+        self._save(item)
+        self._maybe_push_sl(item, item["sl_price"])
+        return True
+
+    def arm_trail_at_hold(self, item_id):
+        """Appele par le Scalp a la fin de la duree maximale d un trade. True si le suiveur a ete enclenche (le trade reste ouvert)."""
+        with self.lock:
+            item = self.items.get(item_id)
+            if not item or item.get("status") != "open":
+                return False
+            price = self.price(item["ticker"], item["market"]) or item.get("last_price")
+            if not price:
+                return False
+            sign = 1 if item["direction"] == "long" else -1
+            return self._arm_trail_at_hold(item, sign * (price - item["entry_price"]) / item["entry_price"] * 100, sign)
 
     def _trend_exit_reason(self, item, price, sign):
         """v4.343 — regle de sortie choisie sur la tendance H4 : "opposee" = la tendance devient l inverse
@@ -1914,7 +2794,7 @@ class ManualTrading:
     # ─────────────────────────────── affichage ───────────────────────────
     def public(self, item):
         out = {k: v for k, v in item.items()}
-        out["strategy_label"] = STRATEGY_LABELS.get(item.get("strategy_source"), item.get("strategy_source"))
+        out["origin"], out["strategy_label"] = origin_label(item)
         if item.get("status") == "open":
             price = self.price(item["ticker"], item["market"]) or item.get("last_price")
             sign = 1 if item["direction"] == "long" else -1
@@ -1928,17 +2808,55 @@ class ManualTrading:
                                         else self.get_opportunity(item["strategy_source"], item["ticker"], item["direction"]) is not None)
         return out
 
+    def _history_rows(self, full=False):
+        """v4.578 : lignes de l historique. full=False : 300 par mode (page legere, sondee toutes les 4 s). full=True : tout le gel (Scalp 1500, Auto zone 800, autres paper 300, live 300), lu a la demande."""
+        history = []
+        cnt = {}        # v4.425 : 100 derniers PAR MODE (le paper du Scalp ne doit pas noyer le live)
+        _rows = (db.manual_history(600, "live") + db.manual_history(6000, "paper")) if full else (db.manual_history(300, "live") + db.manual_history(300, "paper"))   # v4.443 : filtre par mode en SQL
+        _rows.sort(key=lambda r: float(r["data"].get("closed_at") or r["data"].get("created_at") or 0), reverse=True)      # v4.562 : par date (les ordres non executes ont un repere negatif)
+        cnt_end = 0
+        for row in _rows:
+            d = row["data"]
+            md = "live" if d.get("mode") == "live" else "paper"
+            if row["status"] in ("cancelled", "expired", "failed"):      # v4.562 : onglet « Ordres non executes », plafond a part
+                if cnt_end >= 300:
+                    continue
+                cnt_end += 1
+            else:
+                # v4.578 : version complete = plafond PAR CATEGORIE (Scalp / Auto zone / autres paper / live) au lieu de 300 paper tous modes confondus
+                bk = md if not full else (md if md == "live" else {"zone": "zone", "scalp": "scalp"}.get(origin_label(d)[0], "autre"))
+                if cnt.get(bk, 0) >= ((300) if not full else {"live": 300, "zone": 800, "scalp": 1500}.get(bk, 300)):
+                    continue
+                cnt[bk] = cnt.get(bk, 0) + 1
+            d.update({"id": row["id"], "status": row["status"]})
+            d["origin"], d["strategy_label"] = origin_label(d)
+            try:    # v4.432 : PnL net de frais (le pnl stocke est brut) ; v4.441 : frais + funding REELS Hyperliquid quand connus
+                rc = d.get("real_costs")
+                if rc and d.get("pnl") is not None:
+                    d["pnl_net"] = float(rc["net"])
+                else:
+                    fe = float(d.get("fees_est") or 0) or float(d.get("notional_usd") or 0) * 0.0009
+                    d["pnl_net"] = (float(d.get("pnl") or 0) - fe) if d.get("pnl") is not None else None
+            except Exception:
+                d["pnl_net"] = None
+            history.append(d)
+        return history
+
     def snapshot(self):
         with self.lock:
             items = [self.public(i) for i in self.items.values()]
-        history = []
-        for row in db.manual_history(50):
-            d = row["data"]
-            d.update({"id": row["id"], "status": row["status"]})
-            d["strategy_label"] = STRATEGY_LABELS.get(d.get("strategy_source"), d.get("strategy_source"))
-            history.append(d)
+        history = self._history_rows()
+        try:      # v4.539 : que fait le prix apres un stop loss / une fermeture a la main en perte des trades Swing Support (observation)
+            its = []
+            for d in history:
+                if d.get("strategy_source") == "swing_support" and (d.get("post_stop") or {}).get("ok"):
+                    its.append(("Swing Support — stops loss" if str(d.get("reason") or "").startswith("STOP LOSS") else "Swing Support — fermés à la main en perte", d))
+            stop_post = scalp_crypto.post_stop_summary(its)
+        except Exception:
+            stop_post = {}
         w = self._wallet() or ""
         return {
+            "stop_post": stop_post,
             "wallet_short": (w[:6] + "…" + w[-4:]) if len(w) > 12 else (w or None),   # v4.344 : a comparer a l adresse affichee sur Hyperliquid
             "opportunities": self.list_opportunities(),
             "scheduled": [i for i in items if i["status"] == "scheduled"],

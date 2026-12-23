@@ -50,7 +50,7 @@ const { useState, useEffect, useRef, useCallback } = React;
 
 // ── API CLIENT ───────────────────────────────────────────────
 const API = window.location.origin;
-const UI_VERSION = "4.651";      // v4.464 : version de la PAGE (affichee dans la carte Scalp) pour verifier que index.html est bien a jour
+const UI_VERSION = "4.668";      // v4.464 : version de la PAGE (affichee dans la carte Scalp) pour verifier que index.html est bien a jour
 
 async function apiCall(path, method="GET", body=null, token=null) {
   const headers = { "Content-Type": "application/json" };
@@ -1275,20 +1275,6 @@ function ScalpPanel({ token }) {
   const [cdlTf, setCdlTf] = useState("1h");
   const [cdlDays, setCdlDays] = useState(60);
   const [cdlBusy, setCdlBusy] = useState(false);
-  const [fiche, setFiche] = useState({open:false, list:[], sel:"", data:null, busy:false, err:""});      // v4.651 : fiche actif (lecture seule)
-  const ficheOpen = async () => {
-    if (fiche.open) { setFiche(f=>({...f, open:false})); return; }
-    setFiche(f=>({...f, open:true}));
-    if (!fiche.list.length) {
-      try { const r = await apiCall("/api/actif/liste","GET",null,token); setFiche(f=>({...f, list:r.actifs||[], sel:f.sel||(r.actifs||[])[0]||""})); } catch(e) { setFiche(f=>({...f, err:e.message})); }
-    }
-  };
-  const ficheGo = async () => {
-    if (!fiche.sel) return;
-    setFiche(f=>({...f, busy:true, err:"", data:null}));
-    try { const r = await apiCall("/api/actif/fiche?ticker="+encodeURIComponent(fiche.sel),"GET",null,token); setFiche(f=>({...f, data:r, busy:false})); }
-    catch(e) { setFiche(f=>({...f, busy:false, err:e.message})); }
-  };
   const [suivi, setSuivi] = useState(null);
   const [suiviBusy, setSuiviBusy] = useState(false);
   const loadSuivi = async () => {      // v4.640 : resultat par actif (lecture seule)
@@ -1620,41 +1606,6 @@ function ScalpPanel({ token }) {
             {ichi && Object.keys(ichi.errors||{}).length>0 && <div style={{color:"#f87171"}}>Sans données : {Object.entries(ichi.errors).map(([k,v])=>k+" ("+v+")").join(", ")}</div>}
           </div>
           <div style={{fontSize:11,color:"#cbd5e1",marginBottom:12,lineHeight:1.5}}>
-            <div style={{...MT.title}}>🔎 FICHE ACTIF (LECTURE SEULE)</div>
-            <div style={{color:"#64748b"}}>Choisis un actif : tendance (haussière / baissière), support, résistance, position par rapport au nuage Ichimoku, RSI, ATR — M15, H1, H4 et Daily. Pour décider à la main ; le bot n'en tient aucun compte.</div>
-            <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginTop:4}}>
-              <button style={MT.btn("#fbbf24")} onClick={ficheOpen}>{fiche.open ? "▲ Fermer la fiche" : "🔎 Fiche actif"}</button>
-              {fiche.open && <select value={fiche.sel} onChange={e=>setFiche(f=>({...f, sel:e.target.value}))} style={{background:"#0f172a",color:"#e2e8f0",border:"1px solid #334155",borderRadius:6,padding:"6px 8px",fontSize:12}}>
-                {fiche.list.map(a=><option key={a} value={a}>{a}</option>)}
-              </select>}
-              {fiche.open && <button style={MT.btn("#4ade80")} disabled={fiche.busy||!fiche.sel} onClick={ficheGo}>{fiche.busy ? "Analyse…" : "Analyser"}</button>}
-            </div>
-            {fiche.open && fiche.err && <div style={{color:"#f87171",marginTop:4}}>{fiche.err}</div>}
-            {fiche.open && fiche.data && (() => { const d = fiche.data; const col = v => v==="haussiere"?"#4ade80":v==="baissiere"?"#f87171":"#94a3b8";
-              const nuCol = p => p===1?"#4ade80":p===-1?"#f87171":"#fbbf24";
-              const fx = v => v==null ? "—" : (typeof v==="number" ? String(v) : v);
-              return <div style={{marginTop:8}}>
-                <div style={{fontWeight:700,color:"#e2e8f0",fontSize:13}}>{d.ticker} · {d.prix}</div>
-                <div>{d.variation && d.variation.h24_pct!=null && <span>24 h : <b style={{color:d.variation.h24_pct>=0?"#4ade80":"#f87171"}}>{d.variation.h24_pct>=0?"+":""}{d.variation.h24_pct} %</b> · </span>}{d.variation && d.variation.j7_pct!=null && <span>7 j : <b style={{color:d.variation.j7_pct>=0?"#4ade80":"#f87171"}}>{d.variation.j7_pct>=0?"+":""}{d.variation.j7_pct} %</b> · </span>}{d.variation && d.variation.haut_24h!=null && <span>haut / bas 24 h : {d.variation.haut_24h} / {d.variation.bas_24h}</span>}</div>
-                <div style={{marginTop:2,color:"#fbbf24",fontWeight:700}}>{d.verdict}</div>
-                {d.flux && <div style={{color:"#94a3b8"}}>🌊 {d.flux}</div>}
-                {["d1","h4","h1","m15"].map(k=>{ const x=(d.tfs||{})[k]; if(!x) return null; const n=x.nuage||{};
-                  return <div key={k} style={{marginTop:8,padding:"6px 8px",border:"1px solid #1e293b",borderRadius:8}}>
-                    <div style={{fontWeight:700,color:"#e2e8f0"}}>{x.label} — <span style={{color:col(x.tendance)}}>{x.tendance==="haussiere"?"HAUSSIÈRE":x.tendance==="baissiere"?"BAISSIÈRE":x.tendance==="neutre"?"neutre":"inconnue"}</span>{x.tendance_base && <span style={{color:"#64748b",fontWeight:400}}> ({x.tendance_base}, {x.bougies} bougies)</span>}</div>
-                    {x.erreur ? <div style={{color:"#f87171"}}>{x.erreur}</div> : <div>
-                      <div>Support : {x.support ? <span><b style={{color:"#4ade80"}}>{x.support.bas}–{x.support.haut}</b> ({x.support.dist_pct} %, {x.support.contacts} contact{x.support.contacts>1?"s":""})</span> : "aucun"}</div>
-                      <div>Résistance : {x.resistance ? <span><b style={{color:"#f87171"}}>{x.resistance.bas}–{x.resistance.haut}</b> (+{x.resistance.dist_pct} %, {x.resistance.contacts} contact{x.resistance.contacts>1?"s":""})</span> : "aucune"}</div>
-                      {x.dans_zone && <div style={{color:"#fbbf24"}}>Prix dans une zone clé</div>}
-                      {n.position && <div>Nuage : <b style={{color:nuCol(n.pos)}}>{n.position}</b>{n.dist_pct ? ` (${n.dist_pct} % du bord)` : ""} · nuage {n.couleur||"—"} · épaisseur {fx(n.epaisseur_pct)} %</div>}
-                      {n.futur && <div>Nuage futur : {n.futur} ({n.futur_couleur||"—"})</div>}
-                      {n.position && <div>Tenkan/Kijun : {n.tenkan_vs_kijun_pct>0?"Tenkan au-dessus":"Tenkan en dessous"} ({fx(n.tenkan_vs_kijun_pct)} %) · prix vs Kijun {fx(n.prix_vs_kijun_pct)} % · Chikou {fx(n.chikou_pct)} % · lecture : <b>{n.lecture||"—"}</b></div>}
-                      <div style={{color:"#94a3b8"}}>RSI {fx(x.rsi)} · ATR {fx(x.atr_pct)} % · EMA {fx(x.ema_rapide)} / {fx(x.ema_lente)}</div>
-                    </div>}
-                  </div>; })}
-                <div style={{marginTop:6,color:"#64748b"}}>{d.avertissement}</div>
-              </div>; })()}
-          </div>
-          <div style={{fontSize:11,color:"#cbd5e1",marginBottom:12,lineHeight:1.5}}>
             <div style={{...MT.title}}>SUIVI PAR ACTIF (PAPER, LECTURE SEULE)</div>
             <div style={{color:"#64748b"}}>Résultat net par actif et par mode depuis le 17/11. « Confirmé » = au moins 30 trades et le même signe dans les deux moitiés de la période. Les actifs SOL, LINK, TAO sont alourdis depuis la v4.640.</div>
             <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginTop:4}}>
@@ -1752,6 +1703,170 @@ function CorrBtcBox({ token }) {
       <div style={{marginTop:6}}><button style={MT.btn("#334155","#e2e8f0")} onClick={()=>{ try { navigator.clipboard.writeText(txt); } catch(e) {} }}>📋 Copier</button> <button style={{...MT.btn("#334155","#e2e8f0"),marginLeft:6}} onClick={dl}>⬇ Télécharger</button> <button style={{...MT.btn("#334155","#e2e8f0"),marginLeft:6}} onClick={()=>setRes(null)}>🙈 Masquer</button></div>
     </>}
   </div>;
+}
+
+function FicheActifCard({ token }) {      // v4.652 : fiche actif (lecture seule), en haut de l'onglet Trading Manuel
+  const [f, setF] = useState({list:[], sel:"", data:null, busy:false, err:"", open:false, hist:null, histOpen:false});
+  const toggleHist = async () => {      // v4.654 : historique des corrections de la fiche pour l'actif choisi + profil appliqué
+    if (f.histOpen) { setF(x=>({...x, histOpen:false})); return; }
+    setF(x=>({...x, histOpen:true}));
+    try { const r = await apiCall("/api/actif/historique?ticker="+encodeURIComponent(f.sel||""),"GET",null,token); setF(x=>({...x, hist:r})); } catch(e) { setF(x=>({...x, err:e.message})); }
+  };
+  const openIt = async () => {
+    if (f.open) { setF(x=>({...x, open:false})); return; }
+    setF(x=>({...x, open:true}));
+    if (!f.list.length) {
+      try { const r = await apiCall("/api/actif/liste","GET",null,token); setF(x=>({...x, list:r.actifs||[], sel:x.sel||(r.actifs||[])[0]||""})); } catch(e) { setF(x=>({...x, err:e.message})); }
+    }
+  };
+  const go = async () => {
+    if (!f.sel) return;
+    setF(x=>({...x, busy:true, err:"", data:null}));
+    try { const r = await apiCall("/api/actif/fiche?ticker="+encodeURIComponent(f.sel),"GET",null,token); setF(x=>({...x, data:r, busy:false})); }
+    catch(e) { setF(x=>({...x, busy:false, err:e.message})); }
+  };
+  const dl = () => {
+    const d = f.data; if (!d) return;
+    const fx = v => (v===null||v===undefined) ? "" : String(v).replace(/;/g,",").replace(".",",");
+    const head = ["actif","prix","date","verdict","conclusion_long","score_long","conclusion_short","score_short","var_24h_pct","var_7j_pct","flux","cadre","tendance_structure","structure_sommets","structure_creux","segment_en_cours","tendance_fond_ema","base_fond","bougies","support_bas","support_haut","support_dist_pct","support_contacts","resistance_bas","resistance_haut","resistance_dist_pct","resistance_contacts","nuage_position","nuage_dist_pct","nuage_epaisseur_pct","nuage_couleur","nuage_futur","tenkan_vs_kijun_pct","prix_vs_kijun_pct","chikou_pct","lecture_ichimoku","rsi","atr_pct","ema_rapide","ema_lente","cassure_structure"];
+    const c = d.conclusion||{}, v = d.variation||{};
+    const rows = ["d1","h4","h1","m15"].map(k=>{ const x=(d.tfs||{})[k]||{}, n=x.nuage||{}, s=x.support||{}, r=x.resistance||{};
+      return [d.ticker,d.prix,new Date(d.ts).toLocaleString("fr-FR"),d.verdict,(c.long||{}).libelle,(c.long||{}).score,(c.short||{}).libelle,(c.short||{}).score,v.h24_pct,v.j7_pct,d.flux,x.label,x.tendance,(x.structure||{}).sommets,(x.structure||{}).creux,(x.structure||{}).segment,x.tendance_fond,x.tendance_base,x.bougies,s.bas,s.haut,s.dist_pct,s.contacts,r.bas,r.haut,r.dist_pct,r.contacts,n.position,n.dist_pct,n.epaisseur_pct,n.couleur,n.futur,n.tenkan_vs_kijun_pct,n.prix_vs_kijun_pct,n.chikou_pct,n.lecture,x.rsi,x.atr_pct,x.ema_rapide,x.ema_lente,(x.structure||{}).cassure?((x.structure.cassure.sens)+" de "+x.structure.cassure.niveau+" (avant : "+x.structure.cassure.avant+")"):""].map(fx).join(";"); });
+    const reasons = ["long","short"].flatMap(s=>((c[s]||{}).raisons||[]).map(t=>[d.ticker,"raison_"+s,t.replace(/;/g,",")].join(";")));
+    const ents = ["long","short"].flatMap(s=>[...((c[s]||{}).entrees||[]).map(t=>[d.ticker,"entree_"+s,t.replace(/;/g,",")].join(";")), ...((c[s]||{}).aucun_trade_avant||[]).map(t=>[d.ticker,"aucun_trade_avant_"+s,t.replace(/;/g,",")].join(";"))]);
+    const blob = new Blob(["\uFEFF" + [head.join(";"), ...rows, "", "actif;type;texte", ...reasons, ...ents, ...(d.marche_ferme?[[d.ticker,"marche_ferme",d.marche_ferme.replace(/;/g,",")]]:[]),...(d.avantage?[[d.ticker,"avantage",d.avantage.replace(/;/g,",")]]:[]),...Object.entries(d.erreurs||{}).map(([k,v])=>[d.ticker,"erreur_"+k,String(v).replace(/;/g,",")].join(";")), d.ticker+";avertissement;"+(d.avertissement||"").replace(/;/g,",")].join("\r\n")], {type:"text/csv;charset=utf-8;"});
+    const u = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = u; a.download = `fiche_${d.ticker.replace(":","_")}_${new Date().toISOString().slice(0,16).replace(/[-:T]/g,"")}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u);
+  };
+  const cc = c => c==="vert"?"#4ade80":c==="orange"?"#fb923c":c==="gris"?"#94a3b8":"#f87171";
+  const col = v => v==="haussiere"?"#4ade80":v==="baissiere"?"#f87171":"#94a3b8";
+  const nuCol = p => p===1?"#4ade80":p===-1?"#f87171":"#fbbf24";
+  const fx = v => v==null ? "—" : (typeof v==="number" ? String(v) : v);
+  const d = f.data;
+  return (
+    <div style={{...MT.card}}>
+      <div style={{...MT.title}}>🔎 FICHE ACTIF (LECTURE SEULE)</div>
+      <div style={{fontSize:11,color:"#64748b",lineHeight:1.5}}>Choisis un actif : conclusion long / short, tendances, support, résistance, position par rapport au nuage Ichimoku, RSI, ATR (M15, H1, H4, Daily). Pour décider à la main ; le bot n'en tient aucun compte.</div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginTop:6}}>
+        <button style={MT.btn("#fbbf24")} onClick={openIt}>{f.open ? "▲ Fermer" : "🔎 Fiche actif"}</button>
+        {f.open && <select value={f.sel} onChange={e=>setF(x=>({...x, sel:e.target.value}))} style={{background:"#0f172a",color:"#e2e8f0",border:"1px solid #334155",borderRadius:6,padding:"6px 8px",fontSize:12}}>
+          {f.list.map(a=><option key={a} value={a}>{a}</option>)}
+        </select>}
+        {f.open && <button style={MT.btn("#4ade80")} disabled={f.busy||!f.sel} onClick={go}>{f.busy ? "Analyse…" : "Analyser"}</button>}
+        {f.open && d && <button style={MT.btn("#60a5fa")} onClick={dl}>⬇ CSV de cette fiche</button>}
+        {f.open && <button style={MT.btn("#94a3b8")} onClick={toggleHist}>{f.histOpen ? "▲ Historique" : "🛠 Historique des corrections"}</button>}
+      </div>
+      {f.open && f.histOpen && f.hist && <div style={{marginTop:6,padding:"6px 8px",border:"1px solid #1e293b",borderRadius:8,fontSize:11,color:"#cbd5e1",lineHeight:1.5}}>
+        <div style={{fontWeight:700,color:"#e2e8f0"}}>Corrections de la fiche — {f.hist.ticker||"tous actifs"} ({f.hist.historique.length} sur {f.hist.total_corrections})</div>
+        <div style={{color:"#64748b"}}>Profil appliqué : {(f.hist.surcharges||[]).length ? "surcharge(s) " + f.hist.surcharges.join(", ") : "réglages par défaut (aucune surcharge)"} — {Object.entries(f.hist.profil||{}).map(([k,v])=>`${k} ${v}`).join(" · ")}</div>
+        {f.hist.historique.map((e,i)=><div key={i} style={{marginTop:5,paddingTop:4,borderTop:"1px solid #1e293b"}}>
+          <div><b style={{color:"#fbbf24"}}>{e.date}</b> · <b>{e.actif}</b> · v{e.version}</div>
+          <div style={{color:"#f87171"}}>Problème : {e.probleme}</div>
+          <div style={{color:"#4ade80"}}>Correction : {e.correction}</div>
+        </div>)}
+      </div>}
+      {f.open && f.err && <div style={{color:"#f87171",fontSize:11,marginTop:4}}>{f.err}</div>}
+      {f.open && d && <div style={{marginTop:8,fontSize:11,color:"#cbd5e1",lineHeight:1.5}}>
+        <div style={{fontWeight:700,color:"#e2e8f0",fontSize:13}}>{d.ticker} · {d.prix}</div>
+        {d.marche_ferme && <div style={{background:"#7c2d12",color:"#fed7aa",border:"1px solid #ea580c",borderRadius:6,padding:"5px 8px",margin:"4px 0",fontSize:11,fontWeight:600}}>🔒 {d.marche_ferme}</div>}
+        <div>{d.variation && d.variation.h24_pct!=null && <span>24 h : <b style={{color:d.variation.h24_pct>=0?"#4ade80":"#f87171"}}>{d.variation.h24_pct>=0?"+":""}{d.variation.h24_pct} %</b> · </span>}{d.variation && d.variation.j7_pct!=null && <span>7 j : <b style={{color:d.variation.j7_pct>=0?"#4ade80":"#f87171"}}>{d.variation.j7_pct>=0?"+":""}{d.variation.j7_pct} %</b> · </span>}{d.variation && d.variation.haut_24h!=null && <span>haut / bas 24 h : {d.variation.haut_24h} / {d.variation.bas_24h}</span>}</div>
+        {d.flux && <div style={{color:"#94a3b8"}}>🌊 {d.flux}</div>}
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:8}}>
+          {["long","short"].map(s=>{ const c=(d.conclusion||{})[s]; if(!c) return null;
+            return <div key={s} style={{flex:"1 1 260px",border:"2px solid "+cc(c.couleur),borderRadius:10,padding:"8px 10px",background:"#0b1220"}}>
+              <div style={{fontWeight:800,color:cc(c.couleur),fontSize:13}}>{c.couleur==="vert"?"🟢":c.couleur==="orange"?"🟠":c.couleur==="gris"?"⚪":"🔴"} {s==="long"?"LONG":"SHORT"} — {c.libelle.replace(/ \((long|short)\)/,"")}</div>
+              {c.score!=null && <div style={{color:"#64748b"}}>Score d'alignement {c.score} / {c.max}</div>}
+              {(c.raisons||[]).map((t,i)=><div key={i}>• {t}</div>)}
+              {(c.entrees||[]).length>0 && <div style={{marginTop:6,color:"#93c5fd",fontWeight:700}}>Entrée à :</div>}
+              {(c.entrees||[]).map((t,i)=><div key={"e"+i} style={{color:"#bfdbfe"}}>→ {t}</div>)}
+              {(c.aucun_trade_avant||[]).length>0 && <div style={{marginTop:6,color:"#fbbf24",fontWeight:700}}>Aucun trade avant :</div>}
+              {(c.aucun_trade_avant||[]).map((t,i)=><div key={"a"+i} style={{color:"#fde68a"}}>⏳ {t}</div>)}
+            </div>; })}
+        </div>
+        {d.avantage && <div style={{marginTop:6,color:"#7dd3fc",fontWeight:600}}>⚖️ {d.avantage}</div>}
+        <div style={{marginTop:6,color:"#fbbf24",fontWeight:700}}>{d.verdict}</div>
+        {d.profil && <div style={{color:"#64748b",fontSize:10}}>Profil {d.ticker} : {(d.profil_specifique||[]).length ? "surcharge(s) " + d.profil_specifique.join(", ") : "réglages par défaut"} · ATR M15 minimum {d.profil.m15_atr_min_pct} % · zones ≤ {d.profil.zone_max_width_atr} ATR</div>}
+        {d.erreurs && <div style={{color:"#f87171",fontSize:10}}>Erreurs de récupération : {Object.entries(d.erreurs).map(([k,v])=>`${k} (${v})`).join(" · ")}</div>}
+        {["d1","h4","h1","m15"].map(k=>{ const x=(d.tfs||{})[k]; if(!x) return null; const n=x.nuage||{};
+          return <div key={k} style={{marginTop:8,padding:"6px 8px",border:"1px solid #1e293b",borderRadius:8}}>
+            <div style={{fontWeight:700,color:"#e2e8f0"}}>{x.label} — <span style={{color:col(x.tendance)}}>{x.tendance==="haussiere"?"HAUSSIÈRE":x.tendance==="baissiere"?"BAISSIÈRE":x.tendance==="neutre"?"neutre":"inconnue"}</span><span style={{color:"#64748b",fontWeight:400}}> (structure du prix, {x.bougies} bougies)</span></div>
+            {x.structure && <div style={{color:"#94a3b8"}}>Sommets {x.structure.sommets||"?"} · creux {x.structure.creux||"?"} · segment en cours {x.structure.segment} · dernier pivot : {x.structure.dernier_pivot_type} {x.structure.dernier_pivot}{x.structure.cassure && <span style={{color:"#7dd3fc"}}> · cassure {x.structure.cassure.sens} du niveau {x.structure.cassure.niveau} (structure confirmée « {x.structure.cassure.avant} » → lue « {x.tendance} »)</span>}</div>}
+            {x.tendance_fond && <div style={{color:"#64748b"}}>Fond lent ({x.tendance_base||"EMA"}) : {x.tendance_fond==="haussiere"?"haussier":x.tendance_fond==="baissiere"?"baissier":x.tendance_fond}, à titre d'information</div>}
+            {x.zone_prix && <div style={{color:"#fbbf24"}}>Prix DANS une zone clé : {x.zone_prix.bas}–{x.zone_prix.haut} ({x.zone_prix.contacts} contact{x.zone_prix.contacts>1?"s":""})</div>}
+            {x.erreur ? <div style={{color:"#f87171"}}>{x.erreur}</div> : <div>
+              <div>Support : {x.support ? <span><b style={{color:"#4ade80"}}>{x.support.bas}–{x.support.haut}</b> ({x.support.dist_pct} %, {x.support.contacts} contact{x.support.contacts>1?"s":""})</span> : "aucun"}</div>
+              <div>Résistance : {x.resistance ? <span><b style={{color:"#f87171"}}>{x.resistance.bas}–{x.resistance.haut}</b> (+{x.resistance.dist_pct} %, {x.resistance.contacts} contact{x.resistance.contacts>1?"s":""})</span> : "aucune"}</div>
+              {x.dans_zone && <div style={{color:"#fbbf24"}}>Prix dans une zone clé</div>}
+              {n.position && <div>Nuage : <b style={{color:nuCol(n.pos)}}>{n.position}</b>{n.dist_pct ? ` (${n.dist_pct} % du bord)` : ""} · nuage {n.couleur||"—"} · épaisseur {fx(n.epaisseur_pct)} %</div>}
+              {n.futur && <div>Nuage futur : {n.futur} ({n.futur_couleur||"—"})</div>}
+              {n.position && <div>Tenkan/Kijun : {n.tenkan_vs_kijun_pct>0?"Tenkan au-dessus":"Tenkan en dessous"} ({fx(n.tenkan_vs_kijun_pct)} %) · prix vs Kijun {fx(n.prix_vs_kijun_pct)} % · Chikou {fx(n.chikou_pct)} % · lecture : <b>{n.lecture||"—"}</b></div>}
+              <div style={{color:"#94a3b8"}}>RSI {fx(x.rsi)} · ATR {fx(x.atr_pct)} % · EMA {fx(x.ema_rapide)} / {fx(x.ema_lente)}</div>
+            </div>}
+          </div>; })}
+        <div style={{marginTop:6,color:"#64748b"}}>{d.avertissement}</div>
+      </div>}
+    </div>
+  );
+}
+
+function TestAnaEtat({ token }) {      // v4.660 : état du module « Test Analyse Actifs » (paper, le vert de la fiche décide), lecture seule
+  const [s, setS] = useState({open:false, d:null, busy:false, err:""});
+  const load = async () => {
+    setS(x=>({...x, busy:true, err:""}));
+    try { const r = await apiCall("/api/testana/etat","GET",null,token); setS(x=>({...x, d:r, busy:false})); } catch(e) { setS(x=>({...x, busy:false, err:e.message})); }
+  };
+  const toggle = () => { if (s.open) { setS(x=>({...x, open:false})); return; } setS(x=>({...x, open:true})); load(); };
+  const d = s.d, e = (d&&d.etat)||{};
+  const col = c => c==="vert"?"#4ade80":c==="rouge"?"#f87171":c==="orange"?"#fbbf24":"#64748b";
+  const ago = ts => ts ? Math.round((Date.now()/1000-ts)/60)+" min" : "—";
+  return (
+    <div style={{background:"#0f172a",border:"1px solid #1e293b",borderRadius:8,padding:"6px 10px",marginBottom:8}}>
+      <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <span style={{fontSize:12,fontWeight:700,color:"#e2e8f0"}}>🧪 Test Analyse Actifs</span>
+        <span style={{fontSize:10,color:"#64748b"}}>paper seulement · le vert de la fiche décide · stop « Idée fausse » · sortie si rouge</span>
+        <button onClick={toggle} style={{...MT.btn("#334155","#e2e8f0"), padding:"2px 8px", fontSize:11}}>{s.open?"Masquer":"Voir l'état"}</button>
+        {s.open && <button onClick={load} disabled={s.busy} style={{...MT.btn("#334155","#e2e8f0"), padding:"2px 8px", fontSize:11}}>{s.busy?"…":"Actualiser"}</button>}
+      </div>
+      {s.open && s.err && <div style={{color:"#f87171",fontSize:11}}>{s.err}</div>}
+      {s.open && d && d.ok && <div style={{marginTop:6,fontSize:11,color:"#cbd5e1",lineHeight:1.5}}>
+        <div>{d.actif ? "🟢 Actif" : "⚪ Désactivé (TESTANA_ON = 0)"} · dernier passage il y a {ago(e.scan_ts)} (toutes les {Math.round((d.scan_sec||300)/60)} min) · {e.ouvertures||0} ouverture(s) · {e.sorties_rouge||0} sortie(s) sur rouge · {(d.ouverts||[]).length} ouvert(s)</div>
+        {e.derniere_erreur && <div style={{color:"#f87171"}}>Dernière erreur : {e.derniere_erreur}</div>}
+        {(d.ouverts||[]).map(o=><div key={o.id} style={{color:"#93c5fd"}}>#{o.id} {o.ticker} {o.sens} · {o.profil} · stop {o.stop_pct} % · « Idée fausse » {o.inval}</div>)}
+        <div style={{marginTop:4}}>{(d.symboles||[]).map(t=>{ const a=(e.actifs||{})[t]||{}; return <div key={t}><b>{t}</b> · long <b style={{color:col(a.long)}}>{a.long||"—"}</b> {a.score_long!=null?`(${a.score_long})`:""} · short <b style={{color:col(a.short)}}>{a.short||"—"}</b> {a.score_short!=null?`(${a.score_short})`:""} · <span style={{color:"#94a3b8"}}>{a.statut||"pas encore analysé"}</span></div>; })}</div>
+        <div style={{marginTop:4,color:"#64748b"}}>{d.regle}</div>
+      </div>}
+    </div>
+  );
+}
+
+function CassureEtat({ token }) {      // v4.667 : état du module « Cassure de zone » (paper), lecture seule
+  const [s, setS] = useState({open:false, d:null, busy:false, err:""});
+  const load = async () => {
+    setS(x=>({...x, busy:true, err:""}));
+    try { const r = await apiCall("/api/cassure/etat","GET",null,token); setS(x=>({...x, d:r, busy:false})); } catch(e) { setS(x=>({...x, busy:false, err:e.message})); }
+  };
+  const toggle = () => { if (s.open) { setS(x=>({...x, open:false})); return; } setS(x=>({...x, open:true})); load(); };
+  const d = s.d, e = (d&&d.etat)||{};
+  const col = c => c==="vert"?"#4ade80":c==="rouge"?"#f87171":c==="orange"?"#fbbf24":"#64748b";
+  const ago = ts => ts ? Math.round((Date.now()/1000-ts)/60)+" min" : "—";
+  return (
+    <div style={{background:"#0f172a",border:"1px solid #1e293b",borderRadius:8,padding:"6px 10px",marginBottom:8}}>
+      <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <span style={{fontSize:12,fontWeight:700,color:"#e2e8f0"}}>🧪 Cassure de zone</span>
+        <span style={{fontSize:10,color:"#64748b"}}>paper seulement · entrée au franchissement du niveau · Daily non contraire · rebond mesuré en prix</span>
+        <button onClick={toggle} style={{...MT.btn("#334155","#e2e8f0"), padding:"2px 8px", fontSize:11}}>{s.open?"Masquer":"Voir l'état"}</button>
+        {s.open && <button onClick={load} disabled={s.busy} style={{...MT.btn("#334155","#e2e8f0"), padding:"2px 8px", fontSize:11}}>{s.busy?"…":"Actualiser"}</button>}
+      </div>
+      {s.open && s.err && <div style={{color:"#f87171",fontSize:11}}>{s.err}</div>}
+      {s.open && d && d.ok && <div style={{marginTop:6,fontSize:11,color:"#cbd5e1",lineHeight:1.5}}>
+        <div>{d.actif ? "🟢 Actif" : "⚪ Désactivé (CASSURE_ON = 0)"} · dernier passage il y a {ago(e.scan_ts)} (toutes les {d.scan_sec||20} s) · {e.ouvertures||0} ouverture(s) · {e.ouvertures_cassure||0} cassure(s), {e.ouvertures_rebond||0} rebond(s) · {(d.ouverts||[]).length} ouvert(s)</div>
+        {e.derniere_erreur && <div style={{color:"#f87171"}}>Dernière erreur : {e.derniere_erreur}</div>}
+        {(d.ouverts||[]).map(o=><div key={o.id} style={{color:"#93c5fd"}}>#{o.id} {o.ticker} {o.sens} · {o.type} · stop {o.stop_pct} % · niveau {o.niveau}</div>)}
+        <div style={{marginTop:4}}>{(d.symboles||[]).map(t=>{ const a=(e.actifs||{})[t]||{}; return <div key={t}><b>{t}</b> · {a.zone?`zone ${a.zone[0]}–${a.zone[1]} (${a.largeur_pct} %)`:"pas de zone"} {a.prix?`· prix ${a.prix}`:""} {a.daily?`· Daily ${a.daily}`:""} · <span style={{color:"#94a3b8"}}>{a.statut||"pas encore analysé"}</span></div>; })}</div>
+        <div style={{marginTop:4,color:"#64748b"}}>{d.regle}</div>
+      </div>}
+    </div>
+  );
 }
 
 function ManualTradingTab({ token, prep, onPrepDone }) {
@@ -1900,6 +2015,16 @@ function ManualTradingTab({ token, prep, onPrepDone }) {
     setBusy(false);
   };
 
+  const fireNow = async (o) => {      // v4.668 : l'ordre manuel passe au-dessus des règles : avertissement(s) puis confirmation, jamais de blocage
+    const px = o.current_price!=null ? fmtP(o.current_price) : "prix actuel";
+    let warns = [];
+    try { const c = await apiCall(`/api/manual/orders/${o.id}/fire`,"POST",{check:true},token); warns = (c&&c.warnings)||[]; } catch(e) { alert(e.message); return; }
+    const reel = o.mode==="live" ? "\n\n⚠️ ORDRE RÉEL : un vrai trade sera ouvert sur Hyperliquid." : "\n\nMode paper (aucun argent réel).";
+    const msg = warns.length
+      ? `⚠️ AVERTISSEMENT — cet ordre ne respecte pas les règles du bot :\n\n${warns.map(w=>"• "+w).join("\n")}\n\nTu restes juge du risque. Déclencher MAINTENANT l'ordre #${o.id} ${String(o.direction).toUpperCase()} ${o.ticker} au prix actuel (${px}) malgré cela ?`+reel
+      : `Déclencher MAINTENANT l'ordre #${o.id} ${String(o.direction).toUpperCase()} ${o.ticker} au prix actuel (${px}) ?\n\nLe niveau / l'heure / le rebond prévu est ignoré.`+reel;
+    if (!window.confirm(msg)) return;
+    try { await apiCall(`/api/manual/orders/${o.id}/fire`,"POST",{force:true},token); load(); } catch(e) { alert(e.message); } };
   const cancelOrder = async (id) => { if (!window.confirm("Annuler cet ordre programmé ?")) return;
     try { await apiCall(`/api/manual/orders/${id}`,"DELETE",null,token); load(); } catch(e) { alert(e.message); } };
   const closePos = async (p) => {
@@ -1991,6 +2116,10 @@ function ManualTradingTab({ token, prep, onPrepDone }) {
   return (
     <div style={{padding:16,maxWidth:1100}}>
       {err && <div style={{...MT.card,borderColor:"#7f1d1d",color:"#fca5a5"}}>⚠️ {err}</div>}
+
+      <FicheActifCard token={token}/>
+      <TestAnaEtat token={token}/>
+      <CassureEtat token={token}/>
 
       <PushPanel token={token} onPrepare={prepareFromAlert}/>
 
@@ -2203,7 +2332,7 @@ function ManualTradingTab({ token, prep, onPrepDone }) {
               <td style={MT.td}>{fmtP(o.current_price)}</td>
               <td style={{...MT.td,color:o.opportunity_valid?"#22c55e":"#fbbf24"}}>{o.strategy_source==="libre"?(o.strategy_label||"ordre libre"):(o.strategy_source==="swing_support"?"Swing Support":(o.strategy_source==="scalp_crypto"?"Scalp":(o.opportunity_valid?"valable":"non confirmée")))}</td>
               <td style={MT.td}>{fmtTime(o.expires_at)}</td>
-              <td style={MT.td}><button style={MT.btn("#1e2d4a","#93c5fd")} onClick={()=>openSchedEdit(o)}>Modifier</button> <button style={MT.btn("#1e2d4a","#fca5a5")} onClick={()=>cancelOrder(o.id)}>Annuler</button></td>
+              <td style={MT.td}><button style={MT.btn("#14532d","#bbf7d0")} title="Déclenche l'ordre au prix actuel, sans attendre son niveau" onClick={()=>fireNow(o)}>▶ Maintenant</button> <button style={MT.btn("#1e2d4a","#93c5fd")} onClick={()=>openSchedEdit(o)}>Modifier</button> <button style={MT.btn("#1e2d4a","#fca5a5")} onClick={()=>cancelOrder(o.id)}>Annuler</button></td>
             </tr>
             {schedId===o.id && <tr><td colSpan={10} style={{...MT.td,background:"#0b1222"}}>
               <div>{presetBar(sched.preset, k=>applyPresetSched(o,k))}</div>
@@ -2308,7 +2437,7 @@ function ManualTradingTab({ token, prep, onPrepDone }) {
         </div>
         <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap",alignItems:"center"}}>
           {[["trades","📜 Trades"],["jours","📅 Par jour"],["mesures","📊 Mesures après sortie"]].map(([k,l])=><button key={k} style={{...MT.seg(histView===k,"#0ea5e9"),flex:"none",padding:"6px 14px"}} onClick={()=>setHistView(k)}>{l}</button>)}
-          <select style={{...MT.input,width:"auto",marginLeft:8}} value={histOrigin} onChange={e=>setHistOrigin(e.target.value)} title="Filtrer par origine : ordres programmés par le bot, ordres manuels, Scalp"><option value="">Toutes origines</option><option value="zone">🎯 Auto zone</option><option value="manuel">✋ Manuel</option><option value="scalp">Scalp</option><option value="autre">Autres stratégies</option></select>
+          <select style={{...MT.input,width:"auto",marginLeft:8}} value={histOrigin} onChange={e=>setHistOrigin(e.target.value)} title="Filtrer par origine : ordres programmés par le bot, ordres manuels, Scalp"><option value="">Toutes origines</option><option value="zone">🎯 Auto zone</option><option value="manuel">✋ Manuel</option><option value="scalp">Scalp</option><option value="testana">🧪 Test Analyse Actifs</option><option value="cassure">🧪 Cassure de zone</option><option value="autre">Autres stratégies</option></select>
           <select style={{...MT.input,width:"auto",marginLeft:8}} value={histAssets.includes(histAsset)?histAsset:""} onChange={e=>setHistAsset(e.target.value)} title="Filtrer par actif">
             <option value="">Tous les actifs</option>{histAssets.map(a=><option key={a} value={a}>{a}</option>)}
           </select>
@@ -2342,8 +2471,8 @@ function ManualTradingTab({ token, prep, onPrepDone }) {
                 r[9]=pa.length; r[10]=num(na.toFixed(2)); r[11]=pa.length>=10?(na<0?"oui":"non"):""; out[t.id]=r; }
               return out; })();
             const HZ_K=["pente_pct_6h","pente_pct_12h","pente_pct_24h","pente_r2_6h","pente_r2_12h","pente_r2_24h","mv30_pct","mv30_atr"];      // v4.604 : tendance H1 6/12/24 h + deplacement 30 min (mesure seule)
-            const head=["id","actif","sens","marche","mode","source","statut","ouverture","fermeture","entree","sortie","taille_usd","levier","pnl_brut","frais","funding","net","couts_reels","creux_pct","pic_gain_pct","motif","scalp_type","scalp_note","regime","flux_achats","flux_n","tend_h1","tend_15m","btc_1h_pct","er_btc_1h","er_btc_4h","er_actif_1h","ecart_moy_1h_pct","er_panier_2h","er_panier_4h","panier_2h_pct","sl_ticket_pct","sl_final_pct","atr15_pct","atr5_pct","sl_sur_atr15","sl_sur_atr5","pente_atr_1h","pente_pct_1h","pente_r2_1h","lig_sup_dist_pct","lig_sup_pente_pct","lig_res_dist_pct","lig_res_pente_pct","canal_pct","asc_er_1m","asc_range_atr","ascenseur","sl_mou_pct","sl_secours_pct","regles_asc","pente_filtre_atr","pente_filtre_r2","pente_filtre_bougies","room_pct","zone_touches","zone_largeur_pct","dist_niveau_pct","volume_ratio","short_prudent_btc","osc","osc_er","osc_amp_pct","osc_pos_boite","osc_tp_pct","osc_sl_pct","continuation","cont_type","cont_mouvement_2h_pct","cont_repli_atr","cont_suit","cont_correlation","cont_panier_pct","cont_precoce","cont_court","post_sortie_verdict","post_sortie_premier","post_sortie_pic_pct","post_sortie_creux_pct","post_sortie_fin_pct","post_sortie_ecart_pct","zo_visites","zo_rejet_pct","zo_derniere_min","zo_fenetre_atr","zo_fenetre_pct","zo_pos_fenetre_pct","zo_elan1h_pct","zo_dist_atr","zo_dist_pct_fenetre","zo_rr","zo_sl_atr15","zo_atr15_pct","zo_h1","zo_daily","origine","mode_tendance","zo_flux_creation_pct","zo_flux_creation_n","zo_flux_declench_pct","zo_flux_declench_n","geo_C_entree","geo_A_stop","geo_B_cible","geo_B_type","geo_sl_pct","geo_tp_brut_pct","geo_tp_pct","geo_R_brut","geo_R","geo_pos_C_pct","geo_zone_larg_pct","geo_sl_final_pct","geo_tp_final_pct","geo_ecart_entree_pct","stop_h1_retour_entree_min","stop_h1_retour_objectif_min","stop_h1_stop_survivant_pct","stop_h1_resultat_x10_pct","stop_h1_resultat_x15_pct","stop_h1_resultat_x20_pct","stop_h3_retour_entree_min","stop_h3_retour_objectif_min","stop_h3_stop_survivant_pct","stop_h3_resultat_x10_pct","stop_h3_resultat_x15_pct","stop_h3_resultat_x20_pct","stop_h24_retour_entree_min","stop_h24_retour_objectif_min","stop_h24_stop_survivant_pct","stop_h24_resultat_x10_pct","stop_h24_resultat_x15_pct","stop_h24_resultat_x20_pct","stop_h48_retour_entree_min","stop_h48_retour_objectif_min","stop_h48_stop_survivant_pct","stop_h48_resultat_x10_pct","stop_h48_resultat_x15_pct","stop_h48_resultat_x20_pct","tend_daily","tend_h4","daily_vs_sens","contra_n_corr60","contra_detail","calm_amp5_pct","calm_acc","calm_dir_pct","calm_eff","mvt1m_etat","mvt1m_net_pct","mvt1m_eff","base_touches","base_barres","base_amplitude_atr","base_marge_atr","base_volume","base_ext_atr","base_stop_pct","flux_dispo","flux_age_s",...ICH_TF.flatMap(tf=>ICH_K.map(k=>`ich_${tf}_${k}`)),...LIQ_TF.flatMap(tf=>LIQ_K.map(k=>`liq_${tf}_${k}`)),"tend_m5",...ZZ_TF.flatMap(tf=>ZZ_K.map(k=>`zz_${tf}_${k}`)),"zz_alignement","zz_raisons",...["a5","a15","a30","n15","net15","big15","v30","m30"].map(k=>"flux_avant_"+k),...["n","n120","age_lead_s","pnl_lead_pct","pnl_moy_pct","pnl_min_pct","n_gain","n_perte"].map(k=>"rafale_"+k),...HZ_K,...CTX_K,"zone_bas","zone_haut","zone_dist_bord_pct","zone_stop_a11_pct","rv042_retour_pct","rv042_pic_pct","rv042_min",...["c","f"].flatMap(w=>MI_K.map(k=>`mi_${w}_${k}`)),...SG_K.map(k=>`sg_${k}`),...MI_K.map(k=>`mi_s_${k}`),...["st5","st10"].flatMap(w=>["min","move","peak",...MI_K].map(k=>`${w}_${k}`)),"penal_brut","penal_net","bx_min","bx_move","bx_peak","bx_worst","bx_m1","bx_btc_dir","bx_btc_move"];
-            const rows=histRows.map(h=>{ const rc=h.real_costs; return [h.id,h.ticker,h.direction,h.market,h.mode,h.strategy_label,h.status,iso(h.opened_at||h.created_at),iso(h.closed_at),num(h.entry_price),num(h.exit_price),num(h.notional_usd!=null?Number(h.notional_usd).toFixed(2):""),h.leverage??"",num(h.pnl!=null?Number(h.pnl).toFixed(4):""),rc?num(rc.fees):num(h.fees_est!=null?Number(h.fees_est).toFixed(4):""),rc?num(rc.funding):"",num(h.pnl_net!=null?Number(h.pnl_net).toFixed(4):""),rc?"oui":"estimes",num(h.trough_pct!=null?Number(h.trough_pct).toFixed(3):""),num(h.peak_pct!=null?Number(h.peak_pct).toFixed(3):""),h.reason||h.error||"",h.scalp?h.scalp.kind:"",h.scalp&&h.scalp.score!=null?Math.round(h.scalp.score):"",h.scalp&&h.scalp.regime?h.scalp.regime.label:"",...(()=>{ const x=(h.scalp&&h.scalp.ctx)||{}; return [num(x.flow_buy),x.flow_n??"",x.t1h||"",x.m15||"",num(x.btc1h)]; })(),...(()=>{ const q=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return [num(q.er_btc_1h),num(q.er_btc_4h),num(q.er_actif_1h),num(q.ecart_moy_1h_pct),num(q.basket_er_2h),num(q.basket_er_4h),num(q.basket_2h)]; })(),num(h.sl_pct!=null?Number(h.sl_pct).toFixed(3):""),num(slFinalPct(h)!=null?slFinalPct(h).toFixed(3):""),...(()=>{ const sc=h.scalp||{}, a15=Number(sc.atr15_pct), a5=Number(sc.atr5_pct), sl=Number(h.sl_pct); return [num(a15>0?a15.toFixed(3):""),num(a5>0?a5.toFixed(3):""),num(a15>0&&sl>0?(sl/a15).toFixed(2):""),num(a5>0&&sl>0?(sl/a5).toFixed(2):"")]; })(),...(()=>{ const tq=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return [num(tq.pente_atr),num(tq.pente_pct),num(tq.pente_r2),num(tq.lig_sup_dist_pct),num(tq.lig_sup_pente_pct),num(tq.lig_res_dist_pct),num(tq.lig_res_pente_pct),num(tq.canal_pct)]; })(),...(()=>{ const ac=(h.scalp&&h.scalp.asc)||{}; return [num(ac.er_1m),num(ac.range_atr),ac.ascenseur===true?"oui":(ac.ascenseur===false?"non":""),num(ac.sl_mou_pct),num(ac.sl_secours_pct),ac.regles||"",num(ac.pente_veto_atr),num(ac.pente_veto_r2),ac.pente_veto_bars??""]; })(),...(()=>{ const sc=h.scalp||{}; return [num(sc.room),sc.touches??"",num(sc.zone_width_pct),num(sc.dist_level_pct),num(sc.volume_ratio),num(sc.prudent_btc)]; })(),...(()=>{ const o=(h.scalp&&h.scalp.osc)||null; return o?["oui",num(o.er),num(o.amp_pct),num(o.pos),num(o.tp_pct),num(o.sl_pct)]:["non","","","","",""]; })(),...(()=>{ const k=(h.scalp&&h.scalp.cont)||null; return k?["oui",k.sub||"",num(k.mv_pct),num(k.pb_depth_atr),k.peer_of||"",num(k.peer_corr),num(k.breadth_pct)]:["non","","","","","",""]; })(),...(()=>{ const k=(h.scalp&&h.scalp.cont)||null; const p=h.post_exit&&h.post_exit.ok?h.post_exit:null; return [k?(k.early?"oui":"non"):"", k?(k.court?"oui":"non"):"", p?p.verdict:"", p?p.first:"", p?num(p.max_fav_pct):"", p?num(p.max_adv_pct):"", p?num(p.end_pct):"", p?num(p.delta_pct):""]; })(),...(()=>{ const o=(h.zone_order&&h.zone_order.obs)||null; return o?[o.visits??"",num(o.react_pct),num(o.last_min),num(o.range_atr),num(o.range_pct),num(o.pos_pct),num(o.mom_pct),num(o.dist_atr),num(o.dist_pct_win),num(o.rr),num(o.sl_atr15),num(o.atr15_pct),o.trend_h1||"",o.trend_d||""]:["","","","","","","","","","","","","",""]; })(),h.origin||"",(h.trend_mode?"oui":""),...(()=>{ const z=h.zone_order; if(!z) return ["","","",""]; const sg=h.direction==="long"?1:-1, f=(x)=>x&&x.buy!=null?(sg===1?x.buy:1-x.buy)*100:null; const a=z.flow_create, b=z.flow_fire; return [a?num(f(a).toFixed(0)):"",a?a.n:"",b?num(f(b).toFixed(0)):"",b?b.n:""]; })(),...(()=>{ const z=h.zone_order, g=z&&z.geo; if(!g) return Array(14).fill(""); const sg=h.direction==="long"?1:-1, ep=Number(h.entry_price); return [g.c,g.a,g.b,g.b_kind||"",num(g.sl_pct),num(g.tp_brut_pct),num(g.tp_pct),num(g.r_brut),num(g.r),num(g.pos_c_pct),num(g.zone_w_pct),num(z.sl_final),num(z.tp_final),(ep>0&&g.c>0)?num((sg*(ep-g.c)/g.c*100).toFixed(3)):""]; })(),...(()=>{ const ps=h.post_stop; if(!ps||!ps.ok) return Array(24).fill(""); const one=x=>x?[x.ret_entry_min??"",x.ret_tp_min??"",num(x.widen_pct),num(x.w10),num(x.w15),num(x.w20)]:["","","","","",""]; return [...one(ps.h60),...one(ps.h180),...one(ps.h1440),...one(ps.h2880)]; })(),...(()=>{ const sc=h.scalp||{}, tf=sc.tf||{}, sg=h.direction==="long"; const vs=d=>(!d||d==="inconnue")?"":(d==="neutre"?"neutre":(((d==="haussiere")===sg)?"avec":"contre")); const ct=sc.contra||(h.zone_order&&(h.zone_order.contra_fire||h.zone_order.contra_create))||null; const hi=ct?ct.filter(x=>x.rho!=null&&x.rho>=0.6):[]; return [tf.d||"",tf.h4||"",vs(tf.d),ct?hi.length:"",ct?ct.map(x=>`${x.t} ${x.side} ${x.rho==null?"?":x.rho}`).join(" | "):"", ...(()=>{ const cm=sc.calm; return cm?[num(cm.amp5),cm.acc==null?"":num(cm.acc),num(cm.dir),num(cm.eff)]:["","","",""]; })(), ...(()=>{ const m1=sc.mv1; return m1?[m1.etat||"",num(m1.net),num(m1.eff)]:["","",""]; })(), ...(()=>{ const b=sc.base; return b?[b.touches,b.bars,num(b.range_atr),num(b.margin_atr),num(b.vol),num(b.ext_atr),num(b.sl_pct)]:["","","","","","",""]; })(), ...(()=>{ const fx=sc.flux; return fx?[fx.ok?"oui":"non",fx.age_s==null?"":fx.age_s]:["",""]; })()]; })(),...(()=>{ const ic=(h.scalp&&h.scalp.ich)||(h.zone_order&&h.zone_order.ich_fire)||null; return ICH_TF.flatMap(tf=>ICH_K.map(k=>{ const v=ic&&ic[tf]?ic[tf][k]:null; return v==null?"":num(v); })); })(),...(()=>{ const lq=(h.scalp&&h.scalp.liq)||(h.zone_order&&h.zone_order.liq_fire)||null; return LIQ_TF.flatMap(tf=>LIQ_K.map(k=>{ const v=lq&&lq[tf]?lq[tf][k]:null; return v==null?"":num(v); })); })(),(h.scalp&&h.scalp.m5)||"",...(()=>{ const zz=(h.scalp&&h.scalp.zz)||(h.zone_order&&h.zone_order.zz_fire)||null; return ZZ_TF.flatMap(tf=>ZZ_K.map(k=>{ const v=zz&&zz[tf]?zz[tf][k]:null; return v==null?"":(typeof v==="number"?num(v):String(v)); })); })(),...(()=>{ const za=(h.scalp&&h.scalp.zza)||(h.zone_order&&h.zone_order.zza_fire)||null; return za?[za.v,(za.why||[]).join(" | ")]:["",""]; })(),...(()=>{ const fx=(h.scalp&&h.scalp.flx)||(h.zone_order&&h.zone_order.flx_fire)||null; return ["a5","a15","a30","n15","net15","big15","v30","m30"].map(k=>fx&&fx[k]!=null?num(fx[k]):""); })(),...(()=>{ const rf=(h.scalp&&h.scalp.raf)||(h.zone_order&&h.zone_order.raf_fire)||null; return ["n","n120","age_lead_s","pnl_lead_pct","pnl_moy_pct","pnl_min_pct","n_gain","n_perte"].map(k=>rf&&rf[k]!=null?num(rf[k]):""); })(),...(()=>{ const qq=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return HZ_K.map(k=>qq[k]!=null?num(qq[k]):""); })(),...(CTXM[h.id]||Array(CTX_K.length).fill("")),...(()=>{ const z=h.zone_order&&h.zone_order.zone; const e=Number(h.entry_price); if(!(Array.isArray(z)&&z.length===2&&e>0)) return ["","","","","","",""].map((x,i)=>i>=4&&h.rv042!=null?[num(h.rv042),num(h.rv042_peak),num(h.rv042_min)][i-4]:""); const lo=Math.min(z[0],z[1]), hi=Math.max(z[0],z[1]); const dist=h.direction==="long"?(e-lo)/e*100:(hi-e)/e*100; return [num(lo),num(hi),num(dist.toFixed(3)),num((1.1*dist).toFixed(3)),h.rv042!=null?num(h.rv042):"",h.rv042!=null?num(h.rv042_peak):"",h.rv042!=null?num(h.rv042_min):""]; })(),...["mi_create","mi_fire"].flatMap(w=>{ const m=(h.zone_order&&h.zone_order[w])||{}; return MI_K.map(k=>m[k]!=null?num(m[k]):""); }),...SG_K.map(k=>{ const g=(h.scalp&&h.scalp.geo)||{}; return g[k]!=null?num(g[k]):""; }),...MI_K.map(k=>{ const m=(h.scalp&&h.scalp.mi)||{}; return m[k]!=null?num(m[k]):""; }),...[h.stress5,h.stress10].flatMap(st=>{ const x=st||{}; const m=x.mi||{}; return [x.min,x.move,x.peak].map(v=>v!=null?num(v):"").concat(MI_K.map(k=>m[k]!=null?num(m[k]):"")); }),(h.scalp&&h.scalp.penal&&h.scalp.penal.brut!=null)?num(h.scalp.penal.brut):"",(h.scalp&&h.scalp.penal&&h.scalp.penal.net!=null)?num(h.scalp.penal.net):"",...["min","move","peak","worst","m1","btc_dir","btc_move"].map(k=>{ const x=h.btc_cross||{}; return x[k]!=null?(typeof x[k]==="number"?num(x[k]):x[k]):""; })].map(q).join(";"); });
+            const head=["id","actif","sens","marche","mode","source","statut","ouverture","fermeture","entree","sortie","taille_usd","levier","pnl_brut","frais","funding","net","couts_reels","creux_pct","pic_gain_pct","motif","scalp_type","scalp_note","regime","flux_achats","flux_n","tend_h1","tend_15m","btc_1h_pct","er_btc_1h","er_btc_4h","er_actif_1h","ecart_moy_1h_pct","er_panier_2h","er_panier_4h","panier_2h_pct","sl_ticket_pct","sl_final_pct","atr15_pct","atr5_pct","sl_sur_atr15","sl_sur_atr5","pente_atr_1h","pente_pct_1h","pente_r2_1h","lig_sup_dist_pct","lig_sup_pente_pct","lig_res_dist_pct","lig_res_pente_pct","canal_pct","asc_er_1m","asc_range_atr","ascenseur","sl_mou_pct","sl_secours_pct","regles_asc","pente_filtre_atr","pente_filtre_r2","pente_filtre_bougies","room_pct","zone_touches","zone_largeur_pct","dist_niveau_pct","volume_ratio","short_prudent_btc","osc","osc_er","osc_amp_pct","osc_pos_boite","osc_tp_pct","osc_sl_pct","continuation","cont_type","cont_mouvement_2h_pct","cont_repli_atr","cont_suit","cont_correlation","cont_panier_pct","cont_precoce","cont_court","post_sortie_verdict","post_sortie_premier","post_sortie_pic_pct","post_sortie_creux_pct","post_sortie_fin_pct","post_sortie_ecart_pct","zo_visites","zo_rejet_pct","zo_derniere_min","zo_fenetre_atr","zo_fenetre_pct","zo_pos_fenetre_pct","zo_elan1h_pct","zo_dist_atr","zo_dist_pct_fenetre","zo_rr","zo_sl_atr15","zo_atr15_pct","zo_h1","zo_daily","origine","mode_tendance","tendance_refuse_daily","zo_flux_creation_pct","zo_flux_creation_n","zo_flux_declench_pct","zo_flux_declench_n","geo_C_entree","geo_A_stop","geo_B_cible","geo_B_type","geo_sl_pct","geo_tp_brut_pct","geo_tp_pct","geo_R_brut","geo_R","geo_pos_C_pct","geo_zone_larg_pct","geo_sl_final_pct","geo_tp_final_pct","geo_ecart_entree_pct","stop_h1_retour_entree_min","stop_h1_retour_objectif_min","stop_h1_stop_survivant_pct","stop_h1_resultat_x10_pct","stop_h1_resultat_x15_pct","stop_h1_resultat_x20_pct","stop_h3_retour_entree_min","stop_h3_retour_objectif_min","stop_h3_stop_survivant_pct","stop_h3_resultat_x10_pct","stop_h3_resultat_x15_pct","stop_h3_resultat_x20_pct","stop_h24_retour_entree_min","stop_h24_retour_objectif_min","stop_h24_stop_survivant_pct","stop_h24_resultat_x10_pct","stop_h24_resultat_x15_pct","stop_h24_resultat_x20_pct","stop_h48_retour_entree_min","stop_h48_retour_objectif_min","stop_h48_stop_survivant_pct","stop_h48_resultat_x10_pct","stop_h48_resultat_x15_pct","stop_h48_resultat_x20_pct","tend_daily","tend_h4","daily_vs_sens","contra_n_corr60","contra_detail","calm_amp5_pct","calm_acc","calm_dir_pct","calm_eff","mvt1m_etat","mvt1m_net_pct","mvt1m_eff","base_touches","base_barres","base_amplitude_atr","base_marge_atr","base_volume","base_ext_atr","base_stop_pct","flux_dispo","flux_age_s",...ICH_TF.flatMap(tf=>ICH_K.map(k=>`ich_${tf}_${k}`)),...LIQ_TF.flatMap(tf=>LIQ_K.map(k=>`liq_${tf}_${k}`)),"tend_m5",...ZZ_TF.flatMap(tf=>ZZ_K.map(k=>`zz_${tf}_${k}`)),"zz_alignement","zz_raisons",...["a5","a15","a30","n15","net15","big15","v30","m30"].map(k=>"flux_avant_"+k),...["n","n120","age_lead_s","pnl_lead_pct","pnl_moy_pct","pnl_min_pct","n_gain","n_perte"].map(k=>"rafale_"+k),...HZ_K,...CTX_K,"zone_bas","zone_haut","zone_dist_bord_pct","zone_stop_a11_pct","rv042_retour_pct","rv042_pic_pct","rv042_min",...["c","f"].flatMap(w=>MI_K.map(k=>`mi_${w}_${k}`)),...SG_K.map(k=>`sg_${k}`),...MI_K.map(k=>`mi_s_${k}`),...["st5","st10"].flatMap(w=>["min","move","peak",...MI_K].map(k=>`${w}_${k}`)),"penal_brut","penal_net","bx_min","bx_move","bx_peak","bx_worst","bx_m1","bx_btc_dir","bx_btc_move","fiche_couleur","fiche_score","fiche_couleur_autre_sens","fiche_tendances","fiche_delai_s"];
+            const rows=histRows.map(h=>{ const rc=h.real_costs; return [h.id,h.ticker,h.direction,h.market,h.mode,h.strategy_label,h.status,iso(h.opened_at||h.created_at),iso(h.closed_at),num(h.entry_price),num(h.exit_price),num(h.notional_usd!=null?Number(h.notional_usd).toFixed(2):""),h.leverage??"",num(h.pnl!=null?Number(h.pnl).toFixed(4):""),rc?num(rc.fees):num(h.fees_est!=null?Number(h.fees_est).toFixed(4):""),rc?num(rc.funding):"",num(h.pnl_net!=null?Number(h.pnl_net).toFixed(4):""),rc?"oui":"estimes",num(h.trough_pct!=null?Number(h.trough_pct).toFixed(3):""),num(h.peak_pct!=null?Number(h.peak_pct).toFixed(3):""),h.reason||h.error||"",h.scalp?h.scalp.kind:"",h.scalp&&h.scalp.score!=null?Math.round(h.scalp.score):"",h.scalp&&h.scalp.regime?h.scalp.regime.label:"",...(()=>{ const x=(h.scalp&&h.scalp.ctx)||{}; return [num(x.flow_buy),x.flow_n??"",x.t1h||"",x.m15||"",num(x.btc1h)]; })(),...(()=>{ const q=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return [num(q.er_btc_1h),num(q.er_btc_4h),num(q.er_actif_1h),num(q.ecart_moy_1h_pct),num(q.basket_er_2h),num(q.basket_er_4h),num(q.basket_2h)]; })(),num(h.sl_pct!=null?Number(h.sl_pct).toFixed(3):""),num(slFinalPct(h)!=null?slFinalPct(h).toFixed(3):""),...(()=>{ const sc=h.scalp||{}, a15=Number(sc.atr15_pct), a5=Number(sc.atr5_pct), sl=Number(h.sl_pct); return [num(a15>0?a15.toFixed(3):""),num(a5>0?a5.toFixed(3):""),num(a15>0&&sl>0?(sl/a15).toFixed(2):""),num(a5>0&&sl>0?(sl/a5).toFixed(2):"")]; })(),...(()=>{ const tq=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return [num(tq.pente_atr),num(tq.pente_pct),num(tq.pente_r2),num(tq.lig_sup_dist_pct),num(tq.lig_sup_pente_pct),num(tq.lig_res_dist_pct),num(tq.lig_res_pente_pct),num(tq.canal_pct)]; })(),...(()=>{ const ac=(h.scalp&&h.scalp.asc)||{}; return [num(ac.er_1m),num(ac.range_atr),ac.ascenseur===true?"oui":(ac.ascenseur===false?"non":""),num(ac.sl_mou_pct),num(ac.sl_secours_pct),ac.regles||"",num(ac.pente_veto_atr),num(ac.pente_veto_r2),ac.pente_veto_bars??""]; })(),...(()=>{ const sc=h.scalp||{}; return [num(sc.room),sc.touches??"",num(sc.zone_width_pct),num(sc.dist_level_pct),num(sc.volume_ratio),num(sc.prudent_btc)]; })(),...(()=>{ const o=(h.scalp&&h.scalp.osc)||null; return o?["oui",num(o.er),num(o.amp_pct),num(o.pos),num(o.tp_pct),num(o.sl_pct)]:["non","","","","",""]; })(),...(()=>{ const k=(h.scalp&&h.scalp.cont)||null; return k?["oui",k.sub||"",num(k.mv_pct),num(k.pb_depth_atr),k.peer_of||"",num(k.peer_corr),num(k.breadth_pct)]:["non","","","","","",""]; })(),...(()=>{ const k=(h.scalp&&h.scalp.cont)||null; const p=h.post_exit&&h.post_exit.ok?h.post_exit:null; return [k?(k.early?"oui":"non"):"", k?(k.court?"oui":"non"):"", p?p.verdict:"", p?p.first:"", p?num(p.max_fav_pct):"", p?num(p.max_adv_pct):"", p?num(p.end_pct):"", p?num(p.delta_pct):""]; })(),...(()=>{ const o=(h.zone_order&&h.zone_order.obs)||null; return o?[o.visits??"",num(o.react_pct),num(o.last_min),num(o.range_atr),num(o.range_pct),num(o.pos_pct),num(o.mom_pct),num(o.dist_atr),num(o.dist_pct_win),num(o.rr),num(o.sl_atr15),num(o.atr15_pct),o.trend_h1||"",o.trend_d||""]:["","","","","","","","","","","","","",""]; })(),h.origin||"",(h.trend_mode?"oui":""),(h.tm_d1_refus?"oui":""),...(()=>{ const z=h.zone_order; if(!z) return ["","","",""]; const sg=h.direction==="long"?1:-1, f=(x)=>x&&x.buy!=null?(sg===1?x.buy:1-x.buy)*100:null; const a=z.flow_create, b=z.flow_fire; return [a?num(f(a).toFixed(0)):"",a?a.n:"",b?num(f(b).toFixed(0)):"",b?b.n:""]; })(),...(()=>{ const z=h.zone_order, g=z&&z.geo; if(!g) return Array(14).fill(""); const sg=h.direction==="long"?1:-1, ep=Number(h.entry_price); return [g.c,g.a,g.b,g.b_kind||"",num(g.sl_pct),num(g.tp_brut_pct),num(g.tp_pct),num(g.r_brut),num(g.r),num(g.pos_c_pct),num(g.zone_w_pct),num(z.sl_final),num(z.tp_final),(ep>0&&g.c>0)?num((sg*(ep-g.c)/g.c*100).toFixed(3)):""]; })(),...(()=>{ const ps=h.post_stop; if(!ps||!ps.ok) return Array(24).fill(""); const one=x=>x?[x.ret_entry_min??"",x.ret_tp_min??"",num(x.widen_pct),num(x.w10),num(x.w15),num(x.w20)]:["","","","","",""]; return [...one(ps.h60),...one(ps.h180),...one(ps.h1440),...one(ps.h2880)]; })(),...(()=>{ const sc=h.scalp||{}, tf=sc.tf||{}, sg=h.direction==="long"; const vs=d=>(!d||d==="inconnue")?"":(d==="neutre"?"neutre":(((d==="haussiere")===sg)?"avec":"contre")); const ct=sc.contra||(h.zone_order&&(h.zone_order.contra_fire||h.zone_order.contra_create))||null; const hi=ct?ct.filter(x=>x.rho!=null&&x.rho>=0.6):[]; return [tf.d||"",tf.h4||"",vs(tf.d),ct?hi.length:"",ct?ct.map(x=>`${x.t} ${x.side} ${x.rho==null?"?":x.rho}`).join(" | "):"", ...(()=>{ const cm=sc.calm; return cm?[num(cm.amp5),cm.acc==null?"":num(cm.acc),num(cm.dir),num(cm.eff)]:["","","",""]; })(), ...(()=>{ const m1=sc.mv1; return m1?[m1.etat||"",num(m1.net),num(m1.eff)]:["","",""]; })(), ...(()=>{ const b=sc.base; return b?[b.touches,b.bars,num(b.range_atr),num(b.margin_atr),num(b.vol),num(b.ext_atr),num(b.sl_pct)]:["","","","","","",""]; })(), ...(()=>{ const fx=sc.flux; return fx?[fx.ok?"oui":"non",fx.age_s==null?"":fx.age_s]:["",""]; })()]; })(),...(()=>{ const ic=(h.scalp&&h.scalp.ich)||(h.zone_order&&h.zone_order.ich_fire)||null; return ICH_TF.flatMap(tf=>ICH_K.map(k=>{ const v=ic&&ic[tf]?ic[tf][k]:null; return v==null?"":num(v); })); })(),...(()=>{ const lq=(h.scalp&&h.scalp.liq)||(h.zone_order&&h.zone_order.liq_fire)||null; return LIQ_TF.flatMap(tf=>LIQ_K.map(k=>{ const v=lq&&lq[tf]?lq[tf][k]:null; return v==null?"":num(v); })); })(),(h.scalp&&h.scalp.m5)||"",...(()=>{ const zz=(h.scalp&&h.scalp.zz)||(h.zone_order&&h.zone_order.zz_fire)||null; return ZZ_TF.flatMap(tf=>ZZ_K.map(k=>{ const v=zz&&zz[tf]?zz[tf][k]:null; return v==null?"":(typeof v==="number"?num(v):String(v)); })); })(),...(()=>{ const za=(h.scalp&&h.scalp.zza)||(h.zone_order&&h.zone_order.zza_fire)||null; return za?[za.v,(za.why||[]).join(" | ")]:["",""]; })(),...(()=>{ const fx=(h.scalp&&h.scalp.flx)||(h.zone_order&&h.zone_order.flx_fire)||null; return ["a5","a15","a30","n15","net15","big15","v30","m30"].map(k=>fx&&fx[k]!=null?num(fx[k]):""); })(),...(()=>{ const rf=(h.scalp&&h.scalp.raf)||(h.zone_order&&h.zone_order.raf_fire)||null; return ["n","n120","age_lead_s","pnl_lead_pct","pnl_moy_pct","pnl_min_pct","n_gain","n_perte"].map(k=>rf&&rf[k]!=null?num(rf[k]):""); })(),...(()=>{ const qq=(h.scalp&&h.scalp.tq)||(h.zone_order&&h.zone_order.tq_fire)||{}; return HZ_K.map(k=>qq[k]!=null?num(qq[k]):""); })(),...(CTXM[h.id]||Array(CTX_K.length).fill("")),...(()=>{ const z=h.zone_order&&h.zone_order.zone; const e=Number(h.entry_price); if(!(Array.isArray(z)&&z.length===2&&e>0)) return ["","","","","","",""].map((x,i)=>i>=4&&h.rv042!=null?[num(h.rv042),num(h.rv042_peak),num(h.rv042_min)][i-4]:""); const lo=Math.min(z[0],z[1]), hi=Math.max(z[0],z[1]); const dist=h.direction==="long"?(e-lo)/e*100:(hi-e)/e*100; return [num(lo),num(hi),num(dist.toFixed(3)),num((1.1*dist).toFixed(3)),h.rv042!=null?num(h.rv042):"",h.rv042!=null?num(h.rv042_peak):"",h.rv042!=null?num(h.rv042_min):""]; })(),...["mi_create","mi_fire"].flatMap(w=>{ const m=(h.zone_order&&h.zone_order[w])||{}; return MI_K.map(k=>m[k]!=null?num(m[k]):""); }),...SG_K.map(k=>{ const g=(h.scalp&&h.scalp.geo)||{}; return g[k]!=null?num(g[k]):""; }),...MI_K.map(k=>{ const m=(h.scalp&&h.scalp.mi)||{}; return m[k]!=null?num(m[k]):""; }),...[h.stress5,h.stress10].flatMap(st=>{ const x=st||{}; const m=x.mi||{}; return [x.min,x.move,x.peak].map(v=>v!=null?num(v):"").concat(MI_K.map(k=>m[k]!=null?num(m[k]):"")); }),(h.scalp&&h.scalp.penal&&h.scalp.penal.brut!=null)?num(h.scalp.penal.brut):"",(h.scalp&&h.scalp.penal&&h.scalp.penal.net!=null)?num(h.scalp.penal.net):"",...["min","move","peak","worst","m1","btc_dir","btc_move"].map(k=>{ const x=h.btc_cross||{}; return x[k]!=null?(typeof x[k]==="number"?num(x[k]):x[k]):""; }),...(()=>{ const f=h.fiche||{}; return [f.c||"",f.s!=null?num(f.s):"",f.co||"",f.t?Object.entries(f.t).map(([k,v])=>k+":"+v).join(" "):"",f.d!=null?f.d:""]; })()].map(q).join(";"); });
             const blob=new Blob(["\ufeff"+head.join(";")+"\n"+rows.join("\n")],{type:"text/csv;charset=utf-8"});
             const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
             const tag=histFrom||histTo?`${histFrom||"debut"}_${histTo||"fin"}`:"tout";
@@ -3222,6 +3351,8 @@ Confirmer ?`
                 {row("Dernier cycle", cyc==null?"?":`il y a ${ageTxt(cyc)} (cycle ${srv.cycle_interval_s} s)`, cyc!=null&&cyc>90?"#f87171":cyc!=null&&cyc>30?"#fbbf24":"#34d399")}
                 {srv.cycle_stats && row("Durée des cycles (30 min)", `moy. ${srv.cycle_stats.avg_30min_s} s · max ${srv.cycle_stats.max_30min_s} s (étape la plus lente : ${srv.cycle_stats.slowest_step} ${srv.cycle_stats.slowest_step_s} s) · ${srv.cycle_stats.n_over_30s}/${srv.cycle_stats.n_30min} cycles > 30 s`, srv.cycle_stats.n_over_30s>0?"#fbbf24":"#34d399")}
                 {srv.ws && row("WebSocket", `${srv.ws.healthy?"OK":srv.ws.connected?"instable":"déconnecté"} · dernier prix il y a ${ageTxt(wt)} (alarme après ${srv.ws.stale_after_s} s)`, srv.ws.healthy?"#34d399":"#f87171")}
+                {srv.ws && srv.ws.diag && row("WebSocket (diagnostic)", `connexion n°${srv.ws.diag.gen} âgée de ${srv.ws.diag.age_s==null?"?":ageTxt(srv.ws.diag.age_s)} · ${srv.ws.diag.msgs} messages · traitement moy. ${srv.ws.diag.moy_ms} ms, max ${srv.ws.diag.max_ms} ms, ${srv.ws.diag.lents_200ms} > 200 ms · reconnexions ${srv.ws.diag.reconnexions} (échecs ${srv.ws.diag.echecs}) · réabonnements au flux de prix ${srv.ws.diag.reabonnements_prix||0} · messages de prix crypto ${srv.ws.diag.prix_crypto_n||0} / xyz ${srv.ws.diag.prix_xyz_n||0} · canaux vus par le socket : ${Object.entries(srv.ws.diag.canaux_socket||{}).map(([k,v])=>k+" "+v.n+(v.il_y_a_s!=null?" (il y a "+v.il_y_a_s+" s)":"")).join(", ")||"—"} · flux transactions ${srv.ws.diag.flux_trades_ws_vivant?"vivant":"muet"}`)}
+                {srv.ws && srv.ws.diag && (srv.ws.diag.evenements||[]).length>0 && <div style={{fontSize:10,color:"#94a3b8",padding:"2px 0"}}>{srv.ws.diag.evenements.map((e,i)=><div key={i}>{new Date(e.t*1000).toLocaleTimeString("fr-FR")} · {e.kind} · {e.text}</div>)}</div>}
                 {row("Base de données", srv.db_mb==null?"?":`${srv.db_mb} Mo`)}
                 {row("Disque libre", srv.disk_free_mb==null?"?":`${srv.disk_free_mb} Mo`, srv.disk_free_mb!=null&&srv.disk_free_mb<200?"#f87171":null)}
                 {row("Mémoire (pic)", srv.mem_mb==null?"?":`${srv.mem_mb} Mo`)}
@@ -6530,6 +6661,7 @@ Confirmer ?`
                   {t.moy_pct!=null && <span>moyenne <b style={{color:t.moy_pct>=0?"#4ade80":"#f87171"}}>{t.moy_pct>=0?"+":""}{t.moy_pct} %</b></span>}
                   {t.gagnants_pct!=null && <span>{t.gagnants_pct} % gagnants</span>}
                   {t.par_sens && Object.keys(t.par_sens).length>0 && <span>{Object.entries(t.par_sens).map(([k,v])=>`${k} ${v}`).join(" · ")}</span>}
+                  {t.par_groupe && <span style={{display:"block"}}>{Object.entries(t.par_groupe).map(([k,v])=>`${k} : ${v.n} trades, net ${v.net} $, ${v.gagnants_pct} % gagnants`).join(" · ")}</span>}
                   {t.par_actif && <span>{Object.entries(t.par_actif).map(([k,v])=>`${k} ${v}`).join(" · ")}</span>}
                   {t.stop_loss!=null && <span>STOP LOSS {t.stop_loss} / 30</span>}
                   {t.herites!=null && <span>hérités (sans protection) {t.herites}</span>}

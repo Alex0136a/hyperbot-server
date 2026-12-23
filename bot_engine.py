@@ -20,6 +20,7 @@ NOTES :
 """
 
 import time
+import re
 import threading
 import json
 import db
@@ -47,7 +48,7 @@ import queue
 # Incrementer a chaque modification importante
 # Visible dans le header du dashboard pour identifier
 # exactement quelle version tourne sans ambiguite
-BOT_VERSION = "4.651"
+BOT_VERSION = "4.668"
 BOT_BUILD   = "2026-10-14-a"  # incremente a chaque correctif — visible dans les logs
                                # pour confirmer sans ambiguite quelle version tourne
 # Historique :
@@ -2192,7 +2193,9 @@ def format_price_hl(price, sz_decimals, is_spot=False):
 
 # v4.645 — DIAGNOSTIC WEBSOCKET : le SDK ne journalise ni la fermeture ni les erreurs de la connexion et ne se reconnecte jamais.
 # On branche ici des gestionnaires de fermeture / erreur et on chronometre le traitement de chaque message (aucun effet sur le trading).
-_WS_DIAG = {"events": deque(maxlen=60), "seq": 0, "gen": 0, "closed_at": None, "opened_at": None, "msgs": 0, "slow": 0, "max_ms": 0.0, "sum_ms": 0.0, "last_msg": None}
+_WS_FAST_CB = None      # v4.663 : rappel du bot pour le canal fastAssetCtxs (le SDK 0.24 ne le connait pas)
+_WS_CH_RE = re.compile(r'^\{\s*"channel"\s*:\s*"([A-Za-z0-9_]+)"')
+_WS_DIAG = {"ch": {}, "events": deque(maxlen=60), "seq": 0, "gen": 0, "closed_at": None, "opened_at": None, "msgs": 0, "slow": 0, "max_ms": 0.0, "sum_ms": 0.0, "last_msg": None}
 
 
 def _ws_diag_event(kind, text):
@@ -2210,13 +2213,37 @@ def _ws_install_diag(info):
         _WS_DIAG["closed_at"] = None
         _WS_DIAG["opened_at"] = time.time()
         _WS_DIAG["msgs"] = 0; _WS_DIAG["slow"] = 0; _WS_DIAG["max_ms"] = 0.0; _WS_DIAG["sum_ms"] = 0.0
+        _WS_DIAG["ch"] = {}
         ws = mgr.ws
         orig = mgr.on_message
 
         def on_message(_ws, message):
             t0 = time.perf_counter()
+            _skip = False
+            try:      # v4.662 : DIAGNOSTIC au niveau du socket, AVANT le SDK : le serveur envoie-t-il encore les prix (allMids) ? messages d erreur / de reponse du serveur
+                if _WS_DIAG["gen"] == gen and isinstance(message, str):
+                    _m = _WS_CH_RE.match(message[:60])
+                    _ch = _m.group(1) if _m else "?"
+                    if _ch == "allMids" and '"xyz:' in message[:200]:
+                        _ch = "allMids_xyz"
+                    _c = _WS_DIAG["ch"].setdefault(_ch, [0, None])
+                    _c[0] += 1
+                    _c[1] = time.time()
+                    if _ch == "fastAssetCtxs":      # v4.663 : canal inconnu du SDK : traite par le bot, jamais transmis au SDK
+                        _skip = True
+                        if _WS_FAST_CB is not None:
+                            _WS_FAST_CB(message)
+                    if _ch == "error" or (_ch == "subscriptionResponse" and time.time() - (_WS_DIAG["opened_at"] or 0) > 30):
+                        _k = "serveur_" + _ch
+                        _last = _WS_DIAG.get("_last_" + _k)
+                        if not _last or _last[0] != message[:200] or time.time() - _last[1] > 10:
+                            _WS_DIAG["_last_" + _k] = (message[:200], time.time())
+                            _ws_diag_event(_k, f"message du serveur ({_ch}) : {message[:300]}")
+            except Exception:
+                pass
             try:
-                orig(_ws, message)
+                if not _skip:
+                    orig(_ws, message)
             finally:
                 if _WS_DIAG["gen"] == gen:
                     ms = (time.perf_counter() - t0) * 1000.0
@@ -2275,11 +2302,23 @@ def connect_hyperliquid(private_key, wallet_address):
         # forex levait une KeyError avalee silencieusement. Repli sans le
         # DEX xyz si l initialisation multi-DEX echoue (le reste du bot
         # continue de fonctionner, le forex live sera alors indisponible).
+        # v4.654 — FIX : Info(skip_ws=False) demarre le WebSocket AVANT les requetes REST d initialisation ; si l une d elles echoue (ex. 429), la
+        # connexion WebSocket restait ouverte (2 par tentative : multi-DEX puis repli), toutes les 30 s. Hyperliquid limite a 10 connexions WebSocket et
+        # 30 nouvelles connexions par minute PAR IP : les tentatives ratees finissaient par bloquer la vraie connexion. On initialise donc en REST seul
+        # (skip_ws=True) et on n attache le WebSocket qu apres reussite. Un 429 n a pas de raison de passer par le repli « sans DEX » : on le relance tel quel.
+        def _info_ws(dexs):
+            from hyperliquid.websocket_manager import WebsocketManager
+            _i = Info(constants.MAINNET_API_URL, skip_ws=True, perp_dexs=dexs)
+            _i.ws_manager = WebsocketManager(_i.base_url)
+            _i.ws_manager.start()
+            return _i
         try:
-            info = Info(constants.MAINNET_API_URL, skip_ws=False, perp_dexs=HL_PERP_DEXS)
+            info = _info_ws(HL_PERP_DEXS)
         except Exception as e_dex:
+            if "429" in str(e_dex)[:12] or getattr(e_dex, "status_code", None) == 429:
+                raise
             print(f"[connect_hyperliquid] Init multi-DEX {HL_PERP_DEXS} impossible ({e_dex}) — repli DEX natif seul (forex live indisponible).")
-            info = Info(constants.MAINNET_API_URL, skip_ws=False)
+            info = _info_ws(None)
         _ws_install_diag(info)      # v4.645
         # v4.99 — FIX BUG CRITIQUE : wallet_address est un compte NORMAL,
         # pas un vault Hyperliquid (fonctionnalite distincte, pools de fonds
@@ -7486,6 +7525,15 @@ class BotEngine:
             if not mids:
                 return
             self._last_ws_tick = time.time()
+            try:      # v4.661 : compteurs SEPARES du flux de prix crypto et du flux xyz (diagnostic : lequel se tait)
+                _px = getattr(self, "_ws_px", None)
+                if _px is None:
+                    _px = self._ws_px = {"crypto": [0, None], "xyz": [0, None]}
+                _k = "xyz" if str(next(iter(mids))).startswith("xyz:") else "crypto"
+                _px[_k][0] += 1
+                _px[_k][1] = self._last_ws_tick
+            except Exception:
+                pass
             # v3.2 : cache BRUT de tous les prix recus (pas seulement nos
             # symboles tradés) — permet a l API web d afficher un marche
             # complet (jusqu a 30 cryptos) sans avoir besoin d ouvrir une
@@ -7885,7 +7933,9 @@ class BotEngine:
                     "dernier_msg_il_y_a_s": round(now - _WS_DIAG["last_msg"], 1) if _WS_DIAG["last_msg"] else None,
                     "flux_trades_ws_vivant": self._trade_flow_ws_alive(), "dernier_trade_ws_il_y_a_s": round(now - self._ws_trades_last_any, 1) if getattr(self, "_ws_trades_last_any", None) else None,
                     "pause_rest_jusqu_a": getattr(self, "_rest_trades_pause_until", 0) or None,
-                    "reconnexions": getattr(self, "_ws_reconn_ok", 0), "echecs": getattr(self, "_ws_reconn_fail", 0),
+                    "reconnexions": getattr(self, "_ws_reconn_ok", 0), "echecs": getattr(self, "_ws_reconn_fail", 0), "reabonnements_prix": getattr(self, "_ws_soft_total", 0),
+                    "canaux_socket": {k: {"n": v[0], "il_y_a_s": round(now - v[1], 1) if v[1] else None} for k, v in list(_WS_DIAG.get("ch", {}).items())},
+                    "prix_crypto_n": ((getattr(self, "_ws_px", None) or {}).get("crypto") or [0, None])[0], "prix_xyz_n": ((getattr(self, "_ws_px", None) or {}).get("xyz") or [0, None])[0],
                     "evenements": [{"t": e["ts"], "kind": e["kind"], "text": e["text"]} for e in list(_WS_DIAG["events"])[-8:]]}
         except Exception:
             return {}
@@ -7904,6 +7954,141 @@ class BotEngine:
                 except Exception:
                     pass
         threading.Thread(target=_loop, name="ws-watchdog", daemon=True).start()
+
+    def _ws_subscribe_fast(self):
+        """v4.663 : abonnement BRUT au canal fastAssetCtxs (remplaçant officiel de allMids, déprécié : le serveur n'envoie plus que l'instantané de allMids puis se tait).
+        Premier message = instantané, puis seulement les actifs qui changent. Aucun effet si WS_FAST_CTX_ON = 0. Ne leve jamais."""
+        global _WS_FAST_CB
+        try:
+            if not int(float(self.cfg.get("WS_FAST_CTX_ON", 1))):
+                return
+            _WS_FAST_CB = self._on_ws_fastctx
+            info = self.info
+
+            def _go():
+                try:
+                    mgr = getattr(info, "ws_manager", None)
+                    for _ in range(60):
+                        if getattr(mgr, "ws_ready", False):
+                            break
+                        time.sleep(0.1)
+                    mgr.ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "fastAssetCtxs"}}))
+                except Exception as e:
+                    print(f"[WS] abonnement fastAssetCtxs impossible : {e}")
+            threading.Thread(target=_go, daemon=True).start()
+        except Exception as e:
+            print(f"[WS] abonnement fastAssetCtxs : {e}")
+
+    def _on_ws_fastctx(self, message):
+        """v4.663 : message fastAssetCtxs (charge utile base64 + DEFLATE brut, JSON {actif: {markPx, midPx}}) -> memes traitements que allMids (crypto) et allMids xyz (devises).
+        Les messages suivants ne contiennent que les actifs modifies : on fusionne, puis on traite au plus 4 fois par seconde. Format inattendu : une ligne de diagnostic, rien d autre."""
+        try:
+            import base64, zlib
+            obj = json.loads(message)
+            data = obj.get("data")
+            ctx = None
+            payload = data if isinstance(data, str) else (next((v for v in data.values() if isinstance(v, str)), None) if isinstance(data, dict) else None)
+            if payload is not None:
+                raw = base64.b64decode(payload)
+                for wb in (-15, 15, 47):
+                    try:
+                        raw = zlib.decompress(raw, wb)
+                        break
+                    except Exception:
+                        continue
+                ctx = json.loads(raw.decode("utf-8")) if isinstance(raw, (bytes, bytearray)) else None
+            elif isinstance(data, dict):
+                ctx = data
+            if isinstance(ctx, dict) and len(ctx) == 1 and isinstance(next(iter(ctx.values())), dict) and not any(k in next(iter(ctx.values())) for k in ("markPx", "midPx")):
+                ctx = next(iter(ctx.values()))      # un niveau d enveloppe
+            mids = {}
+            if isinstance(ctx, dict):
+                for coin, v in ctx.items():
+                    if isinstance(v, dict):
+                        px = v.get("midPx") or v.get("markPx")
+                        if px:
+                            mids[str(coin)] = px
+            if not mids:
+                if not _WS_DIAG.get("_fast_err_gen") == _WS_DIAG["gen"]:
+                    _WS_DIAG["_fast_err_gen"] = _WS_DIAG["gen"]
+                    _ws_diag_event("fast_format", f"fastAssetCtxs : format inattendu, rien d exploitable : {str(message)[:300]}")
+                return
+            pend = getattr(self, "_fast_pending", None)
+            if pend is None:
+                pend = self._fast_pending = {}
+            pend.update(mids)
+            now = time.time()
+            if now - getattr(self, "_fast_last", 0) < 0.25:
+                return
+            self._fast_last = now
+            batch, self._fast_pending = pend, {}
+            crypto = {k: v for k, v in batch.items() if not k.startswith("xyz:")}
+            fx = {k: v for k, v in batch.items() if k.startswith("xyz:")}
+            if crypto:
+                self._on_ws_allmids({"data": {"mids": crypto}})
+            if fx:
+                self._on_ws_allmids_forex({"data": {"mids": fx}})
+        except Exception as e:
+            if not _WS_DIAG.get("_fast_err_gen") == _WS_DIAG["gen"]:
+                _WS_DIAG["_fast_err_gen"] = _WS_DIAG["gen"]
+                _ws_diag_event("fast_format", f"fastAssetCtxs : erreur de lecture ({type(e).__name__}: {e}) : {str(message)[:300]}")
+
+    def _ws_soft_resub(self, now_ts):
+        """v4.661 : le flux de PRIX est muet alors que la connexion est vivante (d autres messages arrivent : transactions, bougies) -> on se REABONNE au flux de prix
+        (desabonnement puis abonnement bruts, les rappels du SDK restent en place) au lieu de refaire toute la connexion (~100 abonnements). Renvoie True si le controle
+        est traite ici (reabonnement envoye ou attente de son effet) ; False -> reconnexion complete comme avant (tout se tait, fermeture signalee, silence > WS_SOFT_MAX_SEC,
+        ou 2 reabonnements sans effet). Le suivi des positions par cycle (10 s) reste actif pendant ce temps : la securite n est pas modifiee."""
+        try:
+            if not int(float(self.cfg.get("WS_SOFT_RESUB_ON", 1))):
+                return False
+            d = _WS_DIAG
+            if d.get("closed_at") is not None:
+                return False
+            last_any, tick = d.get("last_msg"), getattr(self, "_last_ws_tick", None)
+            if not last_any or tick is None or now_ts - last_any > 5:
+                return False                       # tout se tait : reconnexion complete
+            if now_ts - tick >= float(self.cfg.get("WS_SOFT_MAX_SEC", 30)):
+                return False                       # silence trop long : reconnexion complete
+            n, last = int(getattr(self, "_ws_soft_n", 0)), float(getattr(self, "_ws_soft_ts", 0) or 0)
+            if now_ts - last < 12:
+                return True                        # un reabonnement vient d etre envoye : on attend son effet
+            if n >= 2:
+                return False                       # deux reabonnements sans effet : reconnexion complete
+            ws = getattr(getattr(self.info, "ws_manager", None), "ws", None)
+            if ws is None:
+                return False
+            import json as _json
+            for sub in (({"type": "allMids"}, {"type": "allMids", "dex": "xyz"}, {"type": "fastAssetCtxs"}) if int(float(self.cfg.get("WS_FAST_CTX_ON", 1))) else ({"type": "allMids"}, {"type": "allMids", "dex": "xyz"})):
+                ws.send(_json.dumps({"method": "unsubscribe", "subscription": sub}))
+                ws.send(_json.dumps({"method": "subscribe", "subscription": sub}))
+            self._ws_soft_n, self._ws_soft_ts = n + 1, now_ts
+            self._ws_soft_total = int(getattr(self, "_ws_soft_total", 0)) + 1
+            msg = f"🔁 Flux de prix muet alors que la connexion est vivante ({self._ws_diag_resume()}) : réabonnement au flux de prix (tentative {n + 1}/2), sans refaire la connexion."
+            self.emit("log", {"msg": msg, "level": "warn"})
+            self.emit("ws_event", {"kind": "soft_resub", "message": msg})
+            return True
+        except Exception as e:
+            print(f"[WS] reabonnement doux impossible : {e}")
+            return False
+
+    def _ws_diag_resume(self):
+        """v4.657 : resume lisible de l etat des flux au moment de l alarme (diagnostic seul) : age du dernier prix / message / transaction, age de la connexion, temps de traitement."""
+        try:
+            now = time.time()
+            def _a(t):
+                return "jamais" if not t else f"{now - t:.0f}s"
+            d = _WS_DIAG
+            n = d.get("msgs") or 0
+            return ("dernier prix il y a " + _a(getattr(self, "_last_ws_tick", None)) + " ; dernier message WS " + _a(d.get("last_msg"))
+                    + " ; socket : allMids " + _a((d.get("ch", {}).get("allMids") or [0, None])[1]) + ", allMids xyz " + _a((d.get("ch", {}).get("allMids_xyz") or [0, None])[1])
+                    + ", fastAssetCtxs " + _a((d.get("ch", {}).get("fastAssetCtxs") or [0, None])[1])
+                    + ", trades " + _a((d.get("ch", {}).get("trades") or [0, None])[1]) + ", bougies " + _a((d.get("ch", {}).get("candle") or [0, None])[1])
+                    + " ; prix crypto " + _a(((getattr(self, "_ws_px", None) or {}).get("crypto") or [0, None])[1]) + ", prix xyz " + _a(((getattr(self, "_ws_px", None) or {}).get("xyz") or [0, None])[1])
+                    + " ; derniere transaction WS " + _a(getattr(self, "_ws_trades_last_any", None))
+                    + " ; connexion agee de " + _a(d.get("opened_at")) + f" ({n} msg, traitement max {d.get('max_ms', 0):.0f} ms, {d.get('slow', 0)} > 200 ms)"
+                    + (" ; fermeture signalee par le SDK" if d.get("closed_at") is not None else " ; aucune fermeture signalee"))
+        except Exception as e:
+            return f"aucun tick depuis {self.cfg.get('WS_STALE_AFTER_SEC', 10)}s ; diagnostic indisponible ({e})"
 
     def _check_ws_health_alert(self):
         """Verrouille l appel (cycle + veille) : un seul controle a la fois, jamais deux reconnexions en parallele."""
@@ -7968,9 +8153,23 @@ class BotEngine:
                     self.emit("log", {"msg": f"🔌 WebSocket : {e['text']}", "level": "warn"})
         except Exception:
             pass
+        # v4.657 : l alarme est ecrite AVANT la tentative de reconnexion (elle s ecrivait apres, avec l etat d avant : ordre trompeur) et detaille l age de chaque flux
+        if self._ws_was_healthy is None:
+            self._ws_was_healthy = healthy
+        elif healthy != self._ws_was_healthy:
+            if healthy:
+                msg = "✅ WebSocket retabli — surveillance temps reel des positions active"
+                self.emit("log", {"msg": msg, "level": "ok"})
+                self.emit("ws_event", {"kind": "restored", "message": msg})
+            else:
+                msg = f"🔴 ALARME — WebSocket hors service ({self._ws_diag_resume()}) — bascule sur surveillance par cycle ({self.cfg.get('CYCLE_INTERVAL')}s)"
+                self.emit("log", {"msg": msg, "level": "error"})
+                self.emit("ws_event", {"kind": "disconnected", "message": msg})
+            self._ws_was_healthy = healthy
         if healthy:
             self._ws_retry_n = 0
-        if not healthy:
+            self._ws_soft_n = 0
+        if not healthy and not self._ws_soft_resub(now_ts):
             _delay = min(60, 3 * (2 ** int(getattr(self, "_ws_retry_n", 0))))      # v4.645 : 3, 6, 12, 24, 48, 60 s (avant : 60 s fixes)
             if self._last_ws_reconnect_attempt is None or (now_ts - self._last_ws_reconnect_attempt) >= _delay:
                 self._last_ws_reconnect_attempt = now_ts
@@ -7991,11 +8190,13 @@ class BotEngine:
                     self.exchange = new_exchange
                     threading.Thread(target=_ws_stop_info, args=(_old_info,), daemon=True).start()      # v4.645 : ferme l ancienne connexion (elle restait ouverte)
                     self._ws_reconn_ok = getattr(self, "_ws_reconn_ok", 0) + 1
+                    self._ws_px = None; self._ws_soft_n = 0
                     self.info.subscribe({"type": "allMids"}, self._on_ws_allmids)
                     try:
                         self.info.subscribe({"type": "allMids", "dex": "xyz"}, self._on_ws_allmids_forex)
                     except Exception:
                         pass  # v4.166 — repli silencieux, deja logge au demarrage initial
+                    self._ws_subscribe_fast()      # v4.663
                     # v4.266 — FIX BUG CRITIQUE : le flux de transactions n
                     # etait PAS reabonne apres une reconnexion — le tampon
                     # restait fige sur ses dernieres transactions et la
@@ -8014,21 +8215,6 @@ class BotEngine:
                     self.emit("log", {"msg": msg, "level": "warn"})
                     self.emit("ws_event", {"kind": "reconnect_failed", "message": msg})
 
-        if self._ws_was_healthy is None:
-            self._ws_was_healthy = healthy
-            return
-        if healthy == self._ws_was_healthy:
-            return
-        if healthy:
-            msg = "✅ WebSocket retabli — surveillance temps reel des positions active"
-            self.emit("log", {"msg": msg, "level": "ok"})
-            self.emit("ws_event", {"kind": "restored", "message": msg})
-        else:
-            stale_after = self.cfg.get("WS_STALE_AFTER_SEC", 20)
-            msg = f"🔴 ALARME — WebSocket hors service (aucun tick depuis {stale_after}s) — bascule sur surveillance par cycle ({self.cfg.get('CYCLE_INTERVAL')}s)"
-            self.emit("log", {"msg": msg, "level": "error"})
-            self.emit("ws_event", {"kind": "disconnected", "message": msg})
-        self._ws_was_healthy = healthy
 
     def _maybe_manage_position_via_cycle(self, symbol, price, state):
         """Le WebSocket (_on_ws_allmids) est desormais la source PRINCIPALE de
@@ -8232,11 +8418,14 @@ class BotEngine:
         # abandonner _run() DEFINITIVEMENT (self.running=False, return) sans
         # aucune tentative de reconnexion — desormais on reessaie
         # indefiniment, toutes les 30s, jusqu a ce que la connexion aboutisse.
-        retry_delay = 30
+        _delays = [30, 45, 60, 90, 120]      # v4.654 : delai croissant (une limite de debit se vide en ~1 min ; marteler toutes les 30 s ne l aide pas)
+        _try = 0
         while True:
             self.info, self.exchange, conn_error = connect_hyperliquid(cfg["PRIVATE_KEY"], cfg["WALLET_ADDRESS"])
             if self.info is not None:
                 break
+            retry_delay = _delays[min(_try, len(_delays) - 1)]
+            _try += 1
             msg = f"Connexion Hyperliquid echouee — {conn_error} — nouvelle tentative dans {retry_delay}s."
             self.emit("log", {"msg": msg, "level": "error"})
             self.emit("ws_event", {"kind": "connect_failed", "message": msg})
@@ -8256,6 +8445,7 @@ class BotEngine:
         # fonctionnalite, juste moins reactif.
         try:
             self.info.subscribe({"type": "allMids"}, self._on_ws_allmids)
+            self._ws_subscribe_fast()      # v4.663 : canal fastAssetCtxs (allMids est deprecie)
             self._ws_subscribed = True
             self.emit("log", {"msg": "WebSocket temps reel actif — surveillance Max Loss/TP en direct (independante du cycle)", "level": "ok"})
         except Exception as e:
